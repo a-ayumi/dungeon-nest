@@ -1,13 +1,11 @@
 import * as THREE from 'three'
 import './style.css'
 import { World } from './world/World'
-import type { Policy } from './world/dungeonGrid'
-import type { Era } from './world/eras'
+import { NEST_H } from './world/antNest'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.BasicShadowMap
+renderer.shadowMap.enabled = false
 renderer.outputColorSpace = THREE.SRGBColorSpace
 renderer.setPixelRatio(1)
 
@@ -22,48 +20,62 @@ function onResize() {
 window.addEventListener('resize', onResize)
 onResize()
 
-type ViewMode = 'all' | 'nest' | 'surface'
-let viewMode: ViewMode = 'all'
-
-const PRESETS: Record<ViewMode, { azDeg: number; elDeg: number; y: number; z: number; zoom: number }> = {
-  // 全体：スマホ縦画面で上 1/3 に PULSAR の森＆城、下 2/3 に 5 階層アリの巣全体がクッキリ収まる
-  all: { azDeg: 10, elDeg: 10, y: -3.2, z: -0.6, zoom: 1.0 },
-  // 地下アップ：ほぼ正面からアリの巣の穴とちび魔物たちを大きく眺める（上下スワイプで B1F〜B5F を移動）
-  nest: { azDeg: 6, elDeg: 6, y: -4.4, z: 0.0, zoom: 0.64 },
-  // 地上：PULSAR そのままの斜め見下ろしで森と城を 360° 回転鑑賞
-  surface: { azDeg: 32, elDeg: 32, y: 1.3, z: -3.4, zoom: 0.72 },
+type ViewMode = 'all' | 'zoom'
+const PRESETS: Record<ViewMode, { azDeg: number; elDeg: number; y: number; zoom: number }> = {
+  all: { azDeg: 8, elDeg: 6, y: -NEST_H * 0.49, zoom: 1.0 },
+  zoom: { azDeg: 10, elDeg: 5, y: -5.4, zoom: 0.54 },
 }
 
 let targetAz = THREE.MathUtils.degToRad(PRESETS.all.azDeg)
 let targetEl = THREE.MathUtils.degToRad(PRESETS.all.elDeg)
 let targetY = PRESETS.all.y
-let targetZ = PRESETS.all.z
 let targetZoom = PRESETS.all.zoom
 
 world.diorama.setAngles(targetAz, targetEl)
-world.camTarget.set(0, targetY, targetZ)
+world.camTarget.set(0, targetY, 0)
 world.camZoom = targetZoom
 
+const btnAll = document.getElementById('btn-all')!
+const btnZoom = document.getElementById('btn-zoom')!
+const btnDig = document.getElementById('btn-dig')!
+const btnRegen = document.getElementById('btn-regen')!
+const btnQual = document.getElementById('btn-qual')!
+const elChambers = document.getElementById('v-chambers')!
+const elTunnels = document.getElementById('v-tunnels')!
+const elSeed = document.getElementById('v-seed')!
+const elLog = document.getElementById('log-line')!
+
 function applyView(mode: ViewMode, instant = false) {
-  viewMode = mode
   const p = PRESETS[mode]
   targetAz = THREE.MathUtils.degToRad(p.azDeg)
   targetEl = THREE.MathUtils.degToRad(p.elDeg)
   targetY = p.y
-  targetZ = p.z
   targetZoom = p.zoom
-  viewBtns.forEach((b) => b.classList.toggle('active', b.dataset.view === mode))
+  btnAll.classList.toggle('active', mode === 'all')
+  btnZoom.classList.toggle('active', mode === 'zoom')
   if (instant) {
     world.diorama.setAngles(targetAz, targetEl)
-    world.camTarget.set(0, targetY, targetZ)
+    world.camTarget.set(0, targetY, 0)
     world.camZoom = targetZoom
   }
 }
 
-// スマホ親指操作：
-// - 全体 / 地下アップ：上下スワイプで地上⇄地下深層をスクロール、左右スワイプで ±36° 立体首振り
-// - 地上ビュー：左右スワイプで 360° 自由回転、上下スワイプで仰角変更
-// - 2 本指ピンチ（PC はホイール）：ズーム
+btnAll.addEventListener('click', () => applyView('all'))
+btnZoom.addEventListener('click', () => applyView('zoom'))
+btnDig.addEventListener('click', () => {
+  world.digOnce()
+  syncHud()
+})
+btnRegen.addEventListener('click', () => {
+  world.regenerate()
+  syncHud()
+})
+btnQual.addEventListener('click', () => {
+  world.setQuality(!world.highQuality)
+  btnQual.textContent = world.highQuality ? '画質:高' : '画質:低'
+})
+
+// スマホ親指操作：上下スワイプで深さスクロール、左右スワイプで ±34° の 3D 立体首振り、2 本指ピンチでズーム
 const pointers = new Map<number, { x: number; y: number }>()
 let lastPinchDist = 0
 
@@ -88,20 +100,14 @@ canvas.addEventListener('pointermove', (e) => {
     const pts = Array.from(pointers.values())
     const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
     if (lastPinchDist > 0 && dist > 0) {
-      targetZoom = THREE.MathUtils.clamp(targetZoom * (lastPinchDist / dist), 0.45, 1.45)
+      targetZoom = THREE.MathUtils.clamp(targetZoom * (lastPinchDist / dist), 0.4, 1.35)
     }
     lastPinchDist = dist
     return
   }
 
-  if (viewMode === 'surface') {
-    targetAz -= dx * 0.009
-    targetEl = THREE.MathUtils.clamp(targetEl + dy * 0.006, THREE.MathUtils.degToRad(14), THREE.MathUtils.degToRad(52))
-  } else {
-    // アリの巣が見やすい範囲（±38°）で立体的に首振り + 上下スクロールで地層を移動
-    targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-38), THREE.MathUtils.degToRad(38))
-    targetY = THREE.MathUtils.clamp(targetY + dy * 0.025 * targetZoom, -9.2, 2.2)
-  }
+  targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-34), THREE.MathUtils.degToRad(34))
+  targetY = THREE.MathUtils.clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.5, -1.2)
 })
 
 function endPointer(e: PointerEvent) {
@@ -116,46 +122,16 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
-    targetZoom = THREE.MathUtils.clamp(targetZoom * (1 + Math.sign(e.deltaY) * 0.08), 0.45, 1.45)
+    targetZoom = THREE.MathUtils.clamp(targetZoom * (1 + Math.sign(e.deltaY) * 0.08), 0.4, 1.35)
   },
   { passive: false },
 )
 
-// HUD 要素
-const elGold = document.getElementById('v-gold')!
-const elDp = document.getElementById('v-dp')!
-const elEra = document.getElementById('v-era')!
-const elRooms = document.getElementById('v-rooms')!
-const elWorkers = document.getElementById('v-workers')!
-const elLog = document.getElementById('log-line')!
-const btnQual = document.getElementById('btn-qual')!
-
-const viewBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#view-bar button[data-view]'))
-viewBtns.forEach((btn) => {
-  btn.addEventListener('click', () => applyView(btn.dataset.view as ViewMode))
-})
-
-btnQual.addEventListener('click', () => {
-  world.setQuality(!world.highQuality)
-  btnQual.textContent = world.highQuality ? '画質:高' : '画質:低'
-})
-
-const policyBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#policy-bar button'))
-policyBtns.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const p = btn.dataset.policy as Policy
-    world.setPolicy(p)
-    policyBtns.forEach((b) => b.classList.toggle('active', b === btn))
-  })
-})
-
 function syncHud() {
   const s = world.snapshot()
-  elGold.textContent = String(s.gold)
-  elDp.textContent = String(s.dp)
-  elEra.textContent = s.eraName
-  elRooms.textContent = String(s.rooms)
-  elWorkers.textContent = String(s.workers)
+  elChambers.textContent = String(s.chambers)
+  elTunnels.textContent = String(s.tunnels)
+  elSeed.textContent = String(s.seed)
   elLog.textContent = s.lastLog
 }
 
@@ -163,34 +139,31 @@ function syncHud() {
 const api = {
   world,
   state: () => world.snapshot(),
-  setPolicy: (p: Policy) => {
-    world.setPolicy(p)
-    policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === p))
-    syncHud()
-  },
   setView: (mode: ViewMode) => {
     applyView(mode, true)
     world.render(renderer, 0.016)
   },
-  setCamera: (azDeg: number, elDeg: number, zoom = 1.0, y = -3.2, z = -0.6) => {
+  setCamera: (azDeg: number, elDeg: number, zoom = 1.0, y = -NEST_H * 0.49) => {
     targetAz = THREE.MathUtils.degToRad(azDeg)
     targetEl = THREE.MathUtils.degToRad(elDeg)
     targetZoom = zoom
     targetY = y
-    targetZ = z
     world.diorama.setAngles(targetAz, targetEl)
-    world.camTarget.set(0, y, z)
+    world.camTarget.set(0, y, 0)
     world.camZoom = zoom
     world.render(renderer, 0.016)
   },
-  setQuality: (high: boolean) => {
-    world.setQuality(high)
-    btnQual.textContent = high ? '画質:高' : '画質:低'
-  },
-  setCastle: (era: Era, rooms: number) => {
-    world.setCastleForPreview(era, rooms)
+  regenerate: (seed?: number) => {
+    world.regenerate(seed)
     syncHud()
     world.render(renderer, 0.016)
+    return world.snapshot()
+  },
+  dig: (n = 1) => {
+    for (let i = 0; i < n; i++) world.digOnce()
+    syncHud()
+    world.render(renderer, 0.016)
+    return world.snapshot()
   },
   step: (dt: number, n = 1) => {
     for (let i = 0; i < n; i++) world.update(dt)
@@ -215,14 +188,13 @@ function loop(now: number) {
   const el = THREE.MathUtils.lerp(world.diorama.elevation, targetEl, k)
   world.diorama.setAngles(az, el)
   world.camTarget.y = THREE.MathUtils.lerp(world.camTarget.y, targetY, k)
-  world.camTarget.z = THREE.MathUtils.lerp(world.camTarget.z, targetZ, k)
   world.camZoom = THREE.MathUtils.lerp(world.camZoom, targetZoom, k)
 
   world.update(rawDt)
   world.render(renderer, rawDt)
 
   hudT += rawDt
-  if (hudT >= 0.2) {
+  if (hudT >= 0.25) {
     hudT = 0
     syncHud()
   }

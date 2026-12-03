@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DUNGEON NEST 確認スクリプト（スマホ縦画面基本の 6 枚撮影＋早送り計測＋エラー検査）。
+DUNGEON NEST 確認スクリプト（有機アリの巣・スマホ縦画面 390×844 基本の 6 枚撮影＋エラー検査）。
 使い方: python3 tools/test/verify.py [dist_dir] [out_dir]
 """
 import functools
@@ -30,7 +30,7 @@ def start_server(dist_dir: str):
 
 def main():
     dist_dir = sys.argv[1] if len(sys.argv) > 1 else "dist"
-    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify2")
+    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify_organic")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     httpd, port = start_server(dist_dir)
@@ -50,7 +50,6 @@ def main():
                     "--no-sandbox",
                 ],
             )
-            # スマホ縦画面（390×844）をメイン基準で起動！
             page = browser.new_page(viewport={"width": 390, "height": 844})
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
             page.on(
@@ -68,45 +67,43 @@ def main():
 
             page.goto(url, wait_until="networkidle")
             page.wait_for_function("() => Boolean(window.__dungeon)")
-            page.wait_for_timeout(400)
+            page.wait_for_timeout(350)
 
             s0 = page.evaluate("() => window.__dungeon.state()")
 
-            # 1. スマホ「全体」ビュー（初期状態）
+            # 1. スマホ「全体」（初期 10 部屋）
             page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(200)
             page.screenshot(path=str(out_dir / "01_phone_all.png"))
 
-            # 2. スマホ「地下アップ」ビュー（アリの巣の穴とちび魔物）
-            page.evaluate("() => window.__dungeon.setView('nest')")
+            # 2. スマホ「アップ」（丸いドーム小部屋・細い坂トンネル・木の根っこの質感確認）
+            page.evaluate("() => window.__dungeon.setView('zoom')")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "02_phone_nest_zoom.png"))
+            page.screenshot(path=str(out_dir / "02_phone_zoom.png"))
 
-            # 3. スマホ 立体首振りアングル（-26° 左右に振った時の 3D 奥行き確認）
-            page.evaluate("() => window.__dungeon.setCamera(-24, 12, 0.96, -3.2, -0.6)")
+            # 3. スマホ 立体首振り（-26° で 3D 押し出し内壁の奥行き確認）
+            page.evaluate("() => window.__dungeon.setCamera(-26, 8, 0.96, -7.8)")
             page.wait_for_timeout(200)
             page.screenshot(path=str(out_dir / "03_phone_tilt.png"))
 
-            # 4. 早送り計測（90 秒掘削 → 150 秒地上の城）
-            s_mid = page.evaluate("() => window.__dungeon.step(0.1, 900)")
-            page.evaluate("() => window.__dungeon.setPolicy('castle')")
-            s_end = page.evaluate("() => window.__dungeon.step(0.1, 1500)")
-
-            # 広がったアリの巣＋育った城をスマホ「全体」で撮影
+            # 4. 自動掘削で 10 部屋さらに広げた状態
+            s_grown = page.evaluate("() => window.__dungeon.dig(10)")
             page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(200)
             page.screenshot(path=str(out_dir / "04_phone_grown.png"))
 
-            # 5. スマホ「地上」ビュー（PULSAR そのままの森と白い城を斜め見下ろし）
-            page.evaluate("() => window.__dungeon.setView('surface')")
+            # 5. 別のランダムシード（毎回まったく違うアリの巣になる確認）
+            s_seed2 = page.evaluate("() => window.__dungeon.regenerate(7777)")
+            page.evaluate("() => window.__dungeon.dig(6)")
+            page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "05_phone_surface.png"))
+            page.screenshot(path=str(out_dir / "05_phone_random2.png"))
 
-            # 6. PC 横画面（1280×800）での全体確認
+            # 6. PC 横画面（1280×800）
             page.set_viewport_size({"width": 1280, "height": 800})
             page.evaluate("() => window.dispatchEvent(new Event('resize'))")
             page.evaluate("() => window.__dungeon.setView('all')")
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(250)
             page.screenshot(path=str(out_dir / "06_pc_all.png"))
 
             browser.close()
@@ -117,8 +114,8 @@ def main():
         "errors": errors,
         "webglWarnings": console_warns[:10],
         "t0": s0,
-        "t90s": s_mid,
-        "t240s_after_castle_policy": s_end,
+        "after_dig_10": s_grown,
+        "seed_7777": s_seed2,
         "screenshots": sorted(os.listdir(out_dir)),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>DUNGEON NEST — アリの巣迷宮経営ジオラマ</title>
+    <title>DUNGEON NEST — 地下アリの巣ジオラマ</title>
   </head>
   <body>
     <div id="app">
@@ -11,25 +11,18 @@
         <canvas id="canvas"></canvas>
       </div>
       <header id="hud-top">
-        <div class="stat"><span class="k">G</span><strong id="v-gold">0</strong></div>
-        <div class="stat"><span class="k">DP</span><strong id="v-dp">0</strong></div>
-        <div class="stat"><span class="k">城</span><strong id="v-era">まるたの村</strong></div>
-        <div class="stat"><span class="k">巣</span><strong id="v-rooms">0</strong></div>
-        <div class="stat"><span class="k">手下</span><strong id="v-workers">0</strong></div>
+        <div class="stat"><span class="k">巣穴</span><strong id="v-chambers">0</strong></div>
+        <div class="stat"><span class="k">通路</span><strong id="v-tunnels">0</strong></div>
+        <div class="stat"><span class="k">SEED</span><strong id="v-seed">2026</strong></div>
       </header>
       <footer id="hud-bot">
-        <div id="view-bar" role="group" aria-label="視点">
-          <button data-view="all" class="active">全体</button>
-          <button data-view="nest">地下アップ</button>
-          <button data-view="surface">地上</button>
+        <div id="log-line">地下のアリの巣がゆっくり掘り広がっています…</div>
+        <div id="ctrl-bar">
+          <button id="btn-all" class="active">全体</button>
+          <button id="btn-zoom">アップ</button>
+          <button id="btn-dig" class="accent">＋掘る</button>
+          <button id="btn-regen" class="accent">ランダム</button>
           <button id="btn-qual" class="sub">画質:高</button>
-        </div>
-        <div id="log-line">ちび魔物たちがアリの巣を掘り始めました…</div>
-        <div id="policy-bar" role="group" aria-label="方針">
-          <button data-policy="dig" class="active">掘削</button>
-          <button data-policy="hospitality">おもてなし</button>
-          <button data-policy="castle">地上の城</button>
-          <button data-policy="defense">防衛・罠</button>
         </div>
       </footer>
     </div>
