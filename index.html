@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>DUNGEON NEST — 迷宮経営ジオラマ</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="stage-wrap">
+        <canvas id="canvas"></canvas>
+      </div>
+      <header id="hud-top">
+        <div class="stat"><span class="k">GOLD</span><strong id="v-gold">0</strong></div>
+        <div class="stat"><span class="k">DP</span><strong id="v-dp">0</strong></div>
+        <div class="stat"><span class="k">城</span><strong id="v-era">のじゅく</strong></div>
+        <div class="stat"><span class="k">部屋</span><strong id="v-rooms">0</strong></div>
+        <div class="stat"><span class="k">手下</span><strong id="v-workers">0</strong></div>
+      </header>
+      <div id="cam-bar">
+        <button id="btn-rot-l" title="左へ回す">⟲</button>
+        <button id="btn-view" title="視点切替">ななめ</button>
+        <button id="btn-rot-r" title="右へ回す">⟳</button>
+        <button id="btn-cut" title="断面切替">断面:自動</button>
+        <button id="btn-qual" title="画質切替">画質:高</button>
+      </div>
+      <footer id="hud-bot">
+        <div id="log-line">ちび魔物たちが地下を掘り始めました…</div>
+        <div id="policy-bar" role="group" aria-label="方針">
+          <button data-policy="dig" class="active">掘削・拡張</button>
+          <button data-policy="hospitality">おもてなし</button>
+          <button data-policy="castle">地上の城</button>
+          <button data-policy="defense">防衛・罠</button>
+        </div>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
