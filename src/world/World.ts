@@ -4,14 +4,13 @@ import { eraOf, eraStep, ERA_NAME, type Era } from './eras'
 import { DioramaLook } from './diorama'
 import {
   DungeonGrid,
-  GRID_D,
   GRID_W,
   ROOM_NAME,
   cellToWorld,
   type CellKind,
   type Policy,
 } from './dungeonGrid'
-import { DungeonMesh, type CutMode } from './dungeonMesh'
+import { DungeonMesh } from './dungeonMesh'
 import { createSurface, type SurfaceState } from './surface'
 import {
   animateActor,
@@ -24,10 +23,9 @@ import {
 } from './workers'
 
 /**
- * DUNGEON NEST の世界統括クラス。
+ * DUNGEON NEST の世界統括クラス（スマホ縦画面基本の 3D アリの巣観察ケース＋地上 PULSAR）。
  * - `update(dt)` は描画なしで何度でも回せる（早送りテスト対応）
- * - 地上（PULSAR そのままの森＋勝手に育つ城）＋ 地下（アリの巣断面ダンジョン）を一体化
- * - 人間が変えるのは「方針（policy）」のみ。ちび魔物ワーカーたちが自律的に掘り・運び・城を育てる
+ * - 地上（PULSAR そのままの森＋勝手に育つ城）＋ 地下（5 階層のアリの巣断面）
  */
 
 export interface WorldSnapshot {
@@ -46,7 +44,6 @@ export interface WorldSnapshot {
   digCount: number
   visits: number
   lastLog: string
-  cutMode: CutMode
   highQuality: boolean
 }
 
@@ -54,7 +51,6 @@ const GOBLIN_NAMES = ['ゴブタ', 'ホリマル', 'ツルハ', 'コンタ', '�
 const SLIME_NAMES = ['プルン', 'ミント', 'モチコ', 'ドロリ', 'シズク']
 const ADV_NAMES = ['アレン', 'リナ', 'ガルド', 'ミオ']
 
-/** 城が 1 部屋増えるのに必要な資材スコア */
 const CASTLE_MATS_PER_ROOM = 3
 
 export class World {
@@ -73,7 +69,7 @@ export class World {
   readonly actors: Actor[] = []
   private nextActorId = 1
   private lightTimer = 0
-  private advSpawnTimer = 4
+  private advSpawnTimer = 3.5
 
   // シミュレーション状態
   simTime = 0
@@ -84,14 +80,16 @@ export class World {
   castleMats = 0
   digCount = 0
   visits = 0
-  lastLog = 'ちび魔物たちが地下を掘り始めました…'
+  lastLog = 'ちび魔物たちがアリの巣を掘り始めました…'
 
   // カメラ＆画質状態
   highQuality = true
-  camZoom = 1.05
-  readonly camTarget = new THREE.Vector3(0, -1.6, 0)
+  camZoom = 1.0
+  readonly camTarget = new THREE.Vector3(0, -3.2, -0.8)
 
   constructor() {
+    this.diorama.half = 9.2
+
     this.sun = new THREE.DirectionalLight('#fff2d6', 1.15)
     this.sun.position.set(-14, 24, 14)
     this.scene.add(this.sun)
@@ -100,8 +98,8 @@ export class World {
     this.hemi = new THREE.HemisphereLight('#cde2ff', '#7d624a', 0.95)
     this.scene.add(this.hemi)
 
-    // 地下断面をカメラ正面からやさしく照らすフィルライト（影なし）
-    this.fillLight = new THREE.DirectionalLight('#ffe4c2', 0.58)
+    // 地下アリの巣断面を正面から明るく見やすく照らすフィルライト（影なし）
+    this.fillLight = new THREE.DirectionalLight('#ffe8cc', 0.62)
     this.fillLight.castShadow = false
     this.scene.add(this.fillLight)
     this.scene.add(this.fillLight.target)
@@ -111,7 +109,6 @@ export class World {
     this.scene.add(this.dungeonMesh.group)
     this.scene.add(this.actorGroup)
 
-    // 動的ポイントライト（高画質 6 灯 / 低画質 2 灯：松明・コア・温泉に自動で割り当て）
     for (let i = 0; i < 6; i++) {
       const pl = new THREE.PointLight(0xffaa44, 0, 8.5, 1.5)
       this.scene.add(pl)
@@ -120,15 +117,14 @@ export class World {
 
     // 初期ワーカー：ほりゴブリン 3 匹 + はこびスライム 2 匹 + 冒険者 1 人
     const cx = Math.floor(GRID_W / 2)
-    const cz = Math.floor(GRID_D / 2)
-    this.spawnActor('goblin', cx, 0, cz)
-    this.spawnActor('goblin', cx - 1, 1, cz + 1)
-    this.spawnActor('goblin', cx + 1, 1, cz + 1)
-    this.spawnActor('slime', cx - 1, 0, cz)
-    this.spawnActor('slime', cx + 1, 0, cz)
+    this.spawnActor('goblin', cx, 0)
+    this.spawnActor('goblin', cx - 2, 1)
+    this.spawnActor('goblin', cx + 1, 2)
+    this.spawnActor('slime', cx + 1, 0)
+    this.spawnActor('slime', cx, 1)
     this.spawnSurfaceAdventurer()
 
-    this.dungeonMesh.sync(this.grid, this.diorama.dir)
+    this.dungeonMesh.sync(this.grid)
     this.updateTorchLights(0)
   }
 
@@ -139,17 +135,12 @@ export class World {
   setPolicy(p: Policy) {
     this.policy = p
     const labels: Record<Policy, string> = {
-      dig: '方針：地下の掘削・拡張を優先！',
+      dig: '方針：地下のアリの巣をどんどん掘る！',
       hospitality: '方針：浅層のおもてなし（宿・売店・温泉）を強化！',
       castle: '方針：資材を運んで地上の城を育てる！',
-      defense: '方針：中層〜深層の罠と防衛を厚く！',
+      defense: '方針：深層の罠と防衛を厚く！',
     }
     this.lastLog = labels[p]
-  }
-
-  setCutMode(mode: CutMode) {
-    this.dungeonMesh.cutMode = mode
-    this.dungeonMesh.sync(this.grid, this.diorama.dir)
   }
 
   setQuality(high: boolean) {
@@ -157,15 +148,14 @@ export class World {
     fxU.uHigh.value = high ? 1 : 0
   }
 
-  /** デバッグ用：城の時代と部屋数を直接切り替える */
   setCastleForPreview(era: Era, rooms: number) {
     this.castleRooms = rooms
     this.surface.rebuildCastle(era, rooms)
   }
 
-  private spawnActor(kind: ActorKind, gx: number, gy: number, gz: number): Actor {
+  private spawnActor(kind: ActorKind, gx: number, gy: number): Actor {
     const rig = kind === 'goblin' ? buildGoblinRig() : kind === 'slime' ? buildSlimeRig() : buildAdventurerRig()
-    const p = cellToWorld(gx, gy, gz)
+    const p = cellToWorld(gx, gy)
     const pool = kind === 'goblin' ? GOBLIN_NAMES : kind === 'slime' ? SLIME_NAMES : ADV_NAMES
     const name = pool[(this.nextActorId - 1) % pool.length]
     const actor: Actor = {
@@ -176,16 +166,15 @@ export class World {
       loc: 'underground',
       gx,
       gy,
-      gz,
       x: p.x,
       y: p.y,
-      z: p.z,
+      z: 0.26,
       waypoints: [],
       state: 'idle',
-      timer: 0.4 + (this.nextActorId % 3) * 0.35,
+      timer: 0.35 + (this.nextActorId % 3) * 0.3,
       carrying: 'none',
       digTarget: null,
-      speed: kind === 'goblin' ? 1.55 : kind === 'slime' ? 1.3 : 1.45,
+      speed: kind === 'goblin' ? 1.6 : kind === 'slime' ? 1.35 : 1.5,
       phase: this.nextActorId * 1.7,
       facingY: 0,
     }
@@ -197,9 +186,10 @@ export class World {
 
   private spawnSurfaceAdventurer() {
     const rig = buildAdventurerRig()
-    const x = 0
-    const z = 7.4
-    const y = this.surface.heightAt(x, z)
+    const sx = 6.2
+    const sz = 0.2
+    const sy = this.surface.heightAt(sx, sz)
+    const ent = this.surface.entrancePos
     const name = ADV_NAMES[(this.nextActorId - 1) % ADV_NAMES.length]
     const actor: Actor = {
       id: this.nextActorId++,
@@ -209,25 +199,23 @@ export class World {
       loc: 'surface',
       gx: Math.floor(GRID_W / 2),
       gy: 0,
-      gz: Math.floor(GRID_D / 2),
-      x,
-      y,
-      z,
-      waypoints: [{ x: 0, y: this.surface.heightAt(0, 2.5), z: 2.5, loc: 'surface' }],
+      x: sx,
+      y: sy,
+      z: sz,
+      waypoints: [{ x: ent.x, y: this.surface.heightAt(ent.x, ent.z), z: ent.z + 0.15, loc: 'surface' }],
       state: 'visit',
       timer: 0,
       carrying: 'none',
       digTarget: null,
-      speed: 1.45,
+      speed: 1.5,
       phase: this.nextActorId * 1.3,
-      facingY: Math.PI,
+      facingY: -Math.PI / 2,
     }
     animateActor(actor, this.simTime)
     this.actorGroup.add(rig.root)
     this.actors.push(actor)
   }
 
-  /** 描画と独立して進むシミュレーション更新（早送り可能） */
   update(dt: number) {
     const stepDt = Math.min(dt, 0.25)
     this.simTime += stepDt
@@ -237,17 +225,15 @@ export class World {
       this.updateActor(this.actors[i], stepDt, i)
     }
 
-    // 冒険者の来訪（最大 3 人まで滞在）
     const advCount = this.actors.filter((a) => a.kind === 'adventurer').length
     this.advSpawnTimer -= stepDt
     if (this.advSpawnTimer <= 0 && advCount < 3) {
       this.spawnSurfaceAdventurer()
-      this.advSpawnTimer = this.policy === 'hospitality' ? 9 : 14
+      this.advSpawnTimer = this.policy === 'hospitality' ? 8.5 : 13
     }
 
-    // 見た目アニメ
     this.surface.update(this.simTime)
-    this.dungeonMesh.sync(this.grid, this.diorama.dir)
+    this.dungeonMesh.sync(this.grid)
     this.dungeonMesh.update(this.simTime)
 
     this.lightTimer -= stepDt
@@ -258,7 +244,6 @@ export class World {
   }
 
   private updateActor(a: Actor, dt: number, idx: number) {
-    // 移動中
     if (a.waypoints.length > 0) {
       const wp = a.waypoints[0]
       const dx = wp.x - a.x
@@ -272,7 +257,6 @@ export class World {
         a.z = wp.z
         if (wp.gx !== undefined) a.gx = wp.gx
         if (wp.gy !== undefined) a.gy = wp.gy
-        if (wp.gz !== undefined) a.gz = wp.gz
         if (wp.loc) a.loc = wp.loc
         a.waypoints.shift()
       } else {
@@ -286,15 +270,15 @@ export class World {
       return
     }
 
-    // 作業タイマー消化中
     if (a.timer > 0) {
       a.timer -= dt
-      if (a.timer <= 0) this.onActionFinish(a, idx)
+      if (a.timer <= 0) this.onActionFinish(a)
+      // 止まっている時はカメラ寄り（手前 +z）を向いて可愛い顔が見えるように
+      if (a.state !== 'dig') a.facingY = 0
       animateActor(a, this.simTime)
       return
     }
 
-    // 次の行動を考える（think）
     if (a.kind === 'goblin') this.thinkGoblin(a)
     else if (a.kind === 'slime') this.thinkSlime(a)
     else this.thinkAdventurer(a, idx)
@@ -304,37 +288,36 @@ export class World {
 
   private sendBackUnderground(a: Actor) {
     const cx = Math.floor(GRID_W / 2)
-    const cz = Math.floor(GRID_D / 2)
-    const ent = cellToWorld(cx, 0, cz)
+    const ent = cellToWorld(cx, 0)
+    const ep = this.surface.entrancePos
     a.waypoints = [
-      { x: 0, y: this.surface.heightAt(0, 2.3), z: 2.3, loc: 'surface' },
-      { x: ent.x, y: ent.y, z: ent.z, gx: cx, gy: 0, gz: cz, loc: 'underground' },
+      { x: ep.x, y: this.surface.heightAt(ep.x, ep.z), z: ep.z, loc: 'surface' },
+      { x: ent.x, y: ent.y, z: 0.26, gx: cx, gy: 0, loc: 'underground' },
     ]
     a.state = 'walk'
   }
 
   private thinkGoblin(a: Actor) {
-    // 資材を運んで地上の城へ届ける
+    const cx = Math.floor(GRID_W / 2)
     if (a.carrying === 'stone') {
       if (a.loc === 'underground') {
-        const cx = Math.floor(GRID_W / 2)
-        const cz = Math.floor(GRID_D / 2)
-        if (a.gx !== cx || a.gy !== 0 || a.gz !== cz) {
-          const path = this.grid.findPath(a, { gx: cx, gy: 0, gz: cz })
+        if (a.gx !== cx || a.gy !== 0) {
+          const path = this.grid.findPath(a, { gx: cx, gy: 0 })
           if (path.length) {
             a.waypoints = pathToWaypoints(path)
             return
           }
         }
-        // 入口から地上へ出て城の前まで運ぶ
+        const ep = this.surface.entrancePos
+        const dp = this.surface.castleDropPos
+        const ox = ((a.id % 3) - 1) * 0.7
         a.waypoints = [
-          { x: 0, y: this.surface.heightAt(0, 2.3), z: 2.3, loc: 'surface' },
-          { x: -0.9 + (a.id % 3) * 0.9, y: this.surface.heightAt(0, 0.5), z: 0.5, loc: 'surface' },
+          { x: ep.x, y: this.surface.heightAt(ep.x, ep.z), z: ep.z, loc: 'surface' },
+          { x: dp.x + ox, y: this.surface.heightAt(dp.x + ox, dp.z), z: dp.z, loc: 'surface' },
         ]
         a.state = 'carry'
         return
       }
-      // 地上の城に到着！資材を納品
       a.carrying = 'none'
       this.deliverCastleMaterial(a.name)
       this.sendBackUnderground(a)
@@ -346,52 +329,49 @@ export class World {
       return
     }
 
-    // 掘削ターゲットを探して掘る！
     const target = this.grid.pickNextDigTarget(this.policy)
     if (target) {
-      // 掘るマスの隣の開いているセルへ歩く
-      const stand = this.findAdjacentOpen(target.gx, target.gy, target.gz)
+      const stand = this.findAdjacentOpen(target.gx, target.gy)
       if (stand) {
         const path = this.grid.findPath(a, stand)
         if (path.length) {
           a.waypoints = pathToWaypoints(path)
           a.digTarget = target
           a.state = 'dig'
-          a.timer = this.policy === 'dig' ? 2.2 : 3.2
+          a.timer = this.policy === 'dig' ? 2.1 : 3.0
           return
         }
       }
     }
 
-    // 掘る場所がなければランダムな部屋を見回り
     const open = this.grid.openCells()
     const pick = open[Math.floor((this.simTime * 13 + a.id * 7) % open.length)]
     const path = this.grid.findPath(a, pick)
     a.waypoints = pathToWaypoints(path)
     a.state = 'idle'
-    a.timer = 1.5
+    a.timer = 1.4
   }
 
   private thinkSlime(a: Actor) {
     const cx = Math.floor(GRID_W / 2)
-    const cz = Math.floor(GRID_D / 2)
     if (a.carrying === 'gold') {
       if (a.loc === 'underground') {
-        if (a.gx !== cx || a.gy !== 0 || a.gz !== cz) {
-          const path = this.grid.findPath(a, { gx: cx, gy: 0, gz: cz })
+        if (a.gx !== cx || a.gy !== 0) {
+          const path = this.grid.findPath(a, { gx: cx, gy: 0 })
           if (path.length) {
             a.waypoints = pathToWaypoints(path)
             return
           }
         }
+        const ep = this.surface.entrancePos
+        const dp = this.surface.castleDropPos
         a.waypoints = [
-          { x: 0, y: this.surface.heightAt(0, 2.3), z: 2.3, loc: 'surface' },
-          { x: 0.6, y: this.surface.heightAt(0.6, 0.7), z: 0.7, loc: 'surface' },
+          { x: ep.x, y: this.surface.heightAt(ep.x, ep.z), z: ep.z, loc: 'surface' },
+          { x: dp.x + 0.5, y: this.surface.heightAt(dp.x + 0.5, dp.z), z: dp.z, loc: 'surface' },
         ]
         a.state = 'carry'
         return
       }
-      // 城へ稼ぎを納品！
       a.carrying = 'none'
       const bonus = this.policy === 'hospitality' ? 12 : 8
       this.gold += bonus
@@ -406,7 +386,6 @@ export class World {
       return
     }
 
-    // 宝物庫・キノコ畑・温泉・売店を回って資源を回収
     const targets = this.grid
       .openCells()
       .filter((c) => c.kind === 'treasury' || c.kind === 'mushroom' || c.kind === 'onsen' || c.kind === 'shop')
@@ -416,7 +395,7 @@ export class World {
       if (path.length) {
         a.waypoints = pathToWaypoints(path)
         a.state = 'carry'
-        a.timer = 1.6
+        a.timer = 1.5
         return
       }
     }
@@ -425,24 +404,20 @@ export class World {
 
   private thinkAdventurer(a: Actor, idx: number) {
     const cx = Math.floor(GRID_W / 2)
-    const cz = Math.floor(GRID_D / 2)
     if (a.loc === 'surface') {
       if (a.carrying === 'gold') {
-        // 満足して森の奥へ帰還！
         this.actorGroup.remove(a.rig.root)
         this.actors.splice(idx, 1)
         return
       }
-      // 地上入口から地下エントランスへ入る
-      const ent = cellToWorld(cx, 0, cz)
-      a.waypoints = [{ x: ent.x, y: ent.y, z: ent.z, gx: cx, gy: 0, gz: cz, loc: 'underground' }]
+      const ent = cellToWorld(cx, 0)
+      a.waypoints = [{ x: ent.x, y: ent.y, z: 0.26, gx: cx, gy: 0, loc: 'underground' }]
       a.state = 'visit'
-      a.timer = 0.8
+      a.timer = 0.6
       return
     }
 
     if (a.carrying === 'none') {
-      // 地下の施設（宿・売店・温泉・宝物庫・コア）を 1 つ巡ってお金を落とす！
       const rooms = this.grid
         .openCells()
         .filter((c) => c.kind !== 'corridor' && c.kind !== 'shaft' && c.kind !== 'entrance')
@@ -452,39 +427,38 @@ export class World {
         if (path.length) {
           a.waypoints = pathToWaypoints(path)
           a.state = 'visit'
-          a.timer = 2.0
+          a.timer = 1.8
           return
         }
       }
     }
 
-    // 探索完了 → 入口から地上へ帰還
-    if (a.gx !== cx || a.gy !== 0 || a.gz !== cz) {
-      const path = this.grid.findPath(a, { gx: cx, gy: 0, gz: cz })
+    if (a.gx !== cx || a.gy !== 0) {
+      const path = this.grid.findPath(a, { gx: cx, gy: 0 })
       if (path.length) {
         a.waypoints = pathToWaypoints(path)
         return
       }
     }
+    const ep = this.surface.entrancePos
     a.waypoints = [
-      { x: 0, y: this.surface.heightAt(0, 2.3), z: 2.3, loc: 'surface' },
-      { x: 0, y: this.surface.heightAt(0, 7.6), z: 7.6, loc: 'surface' },
+      { x: ep.x, y: this.surface.heightAt(ep.x, ep.z), z: ep.z, loc: 'surface' },
+      { x: 6.4, y: this.surface.heightAt(6.4, 0.2), z: 0.2, loc: 'surface' },
     ]
     a.state = 'visit'
   }
 
-  private onActionFinish(a: Actor, _idx: number) {
+  private onActionFinish(a: Actor) {
     if (a.kind === 'goblin' && a.state === 'dig' && a.digTarget) {
       const t = a.digTarget
-      const cell = this.grid.at(t.gx, t.gy, t.gz)
+      const cell = this.grid.at(t.gx, t.gy)
       if (cell && cell.kind === 'solid') {
         const kind = t.nextKind as CellKind
-        const torch = kind !== 'corridor' && (this.digCount % 2 === 0)
-        this.grid.carve(t.gx, t.gy, t.gz, kind, torch)
+        const torch = kind !== 'corridor' && this.digCount % 2 === 0
+        this.grid.carve(t.gx, t.gy, kind, torch)
         this.digCount++
         this.dp += 10
         this.lastLog = `${a.name}が B${t.gy + 1}F に「${ROOM_NAME[kind]}」を掘りました！`
-        // 掘った石を地上の城へ運ぶ（castle 方針なら毎回、通常は 2 回に 1 回）
         if (this.policy === 'castle' || this.digCount % 2 === 0) {
           a.carrying = 'stone'
         }
@@ -495,7 +469,7 @@ export class World {
       a.carrying = 'gold'
       a.state = 'idle'
     } else if (a.kind === 'adventurer' && a.state === 'visit' && a.loc === 'underground') {
-      const cur = this.grid.at(a.gx, a.gy, a.gz)
+      const cur = this.grid.at(a.gx, a.gy)
       if (cur && cur.kind !== 'entrance' && cur.kind !== 'corridor' && cur.kind !== 'shaft') {
         const gGain = cur.kind === 'onsen' || cur.kind === 'inn' || cur.kind === 'shop' ? 18 : 10
         const dpGain = cur.kind === 'trap' || cur.kind === 'core' || cur.kind === 'treasury' ? 16 : 8
@@ -525,17 +499,12 @@ export class World {
     }
   }
 
-  private findAdjacentOpen(gx: number, gy: number, gz: number) {
-    for (const [dx, dz] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ]) {
-      const n = this.grid.at(gx + dx, gy, gz + dz)
+  private findAdjacentOpen(gx: number, gy: number) {
+    for (const dx of [-1, 1]) {
+      const n = this.grid.at(gx + dx, gy)
       if (n && n.kind !== 'solid') return n
     }
-    const up = this.grid.at(gx, gy - 1, gz)
+    const up = this.grid.at(gx, gy - 1)
     if (up && up.kind !== 'solid') return up
     return null
   }
@@ -544,8 +513,8 @@ export class World {
     const maxLights = this.highQuality ? 6 : 2
     const spots = [...this.dungeonMesh.torchSpots]
     spots.sort((a, b) => {
-      const da = (a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.y) ** 2 + (a.z - this.camTarget.z) ** 2
-      const db = (b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.y) ** 2 + (b.z - this.camTarget.z) ** 2
+      const da = (a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.y) ** 2
+      const db = (b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.y) ** 2
       return da - db
     })
     for (let i = 0; i < this.torchLights.length; i++) {
@@ -563,10 +532,10 @@ export class World {
 
   render(renderer: THREE.WebGLRenderer, dt: number) {
     this.diorama.aim(this.camTarget, this.camZoom)
-    this.dungeonMesh.sync(this.grid, this.diorama.dir)
-    // カメラ側から地下断面をやさしく照らす
-    this.fillLight.target.position.set(0, -3.2, 0)
-    this.fillLight.position.set(this.diorama.dir.x * 24, -1.5, this.diorama.dir.z * 24)
+    this.dungeonMesh.sync(this.grid)
+    // アリの巣の正面を明るく見やすく照らす
+    this.fillLight.target.position.set(0, -4.5, 0)
+    this.fillLight.position.set(this.diorama.dir.x * 16 + 4, -2.0, 22)
     this.fillLight.target.updateMatrixWorld()
     this.diorama.render(renderer, this.scene, this.sun, this.hemi, {
       dt,
@@ -599,7 +568,6 @@ export class World {
       digCount: this.digCount,
       visits: this.visits,
       lastLog: this.lastLog,
-      cutMode: this.dungeonMesh.cutMode,
       highQuality: this.highQuality,
     }
   }

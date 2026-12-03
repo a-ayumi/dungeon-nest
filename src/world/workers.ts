@@ -26,20 +26,17 @@ export interface Actor {
   name: string
   kind: ActorKind
   rig: ActorRig
-  /** 現在のセル座標（地下にいるとき）または 'surface' */
   loc: 'underground' | 'surface'
   gx: number
   gy: number
-  gz: number
   x: number
   y: number
   z: number
-  /** 移動経路（ワールド座標の列） */
-  waypoints: { x: number; y: number; z: number; gx?: number; gy?: number; gz?: number; loc?: 'underground' | 'surface' }[]
+  waypoints: { x: number; y: number; z: number; gx?: number; gy?: number; loc?: 'underground' | 'surface' }[]
   state: 'idle' | 'walk' | 'dig' | 'carry' | 'visit'
   timer: number
   carrying: 'none' | 'stone' | 'gold'
-  digTarget: { gx: number; gy: number; gz: number; nextKind: string } | null
+  digTarget: { gx: number; gy: number; nextKind: string } | null
   speed: number
   phase: number
   facingY: number
@@ -251,11 +248,11 @@ export function buildAdventurerRig(): ActorRig {
   return { root, body, leftLeg, rightLeg, rightArm, carryMesh, kind: 'adventurer' }
 }
 
-/** セル列をワールド座標の waypoint 列へ変換 */
+/** セル列をワールド座標の waypoint 列へ変換（手前寄りの歩行レーン z = +0.26 を歩かせて見やすく） */
 export function pathToWaypoints(cells: DungeonCell[]) {
   return cells.map((c) => {
-    const p = cellToWorld(c.gx, c.gy, c.gz)
-    return { x: p.x, y: p.y, z: p.z, gx: c.gx, gy: c.gy, gz: c.gz, loc: 'underground' as const }
+    const p = cellToWorld(c.gx, c.gy)
+    return { x: p.x, y: p.y, z: 0.26, gx: c.gx, gy: c.gy, loc: 'underground' as const }
   })
 }
 

@@ -95,10 +95,13 @@ export class DioramaLook {
     this.up.setFromMatrixColumn(this.cam.matrixWorld, 1)
   }
 
-  /** 注目点へカメラを向ける（1 ドットの格子に吸わせてちらつきを防ぐ） */
+  /** 注目点へカメラを向ける（スマホ縦長でも PC 横長でも全体が綺麗に収まるよう幅・高さの両方を保証） */
   aim(target: THREE.Vector3, zoom: number) {
     const aspect = this.resW / Math.max(1, this.resH)
-    const h = this.half * zoom
+    // 横幅は最低 15.8 マス（半径 7.9）を保証し、縦長スマホで左右が見切れないようにする
+    const minHalfByWidth = 8.1 / Math.max(0.38, aspect)
+    const baseHalf = Math.max(this.half, minHalfByWidth)
+    const h = baseHalf * zoom
     const w = h * aspect
     if (this.cam.top !== h || this.cam.right !== w) {
       this.cam.left = -w

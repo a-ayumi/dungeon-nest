@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DUNGEON NEST 確認スクリプト（ビルド成果物 dist/ のエラー検査・早送り計測・複数角度スクショ撮影）。
+DUNGEON NEST 確認スクリプト（スマホ縦画面基本の 6 枚撮影＋早送り計測＋エラー検査）。
 使い方: python3 tools/test/verify.py [dist_dir] [out_dir]
 """
 import functools
@@ -30,7 +30,7 @@ def start_server(dist_dir: str):
 
 def main():
     dist_dir = sys.argv[1] if len(sys.argv) > 1 else "dist"
-    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify")
+    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify2")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     httpd, port = start_server(dist_dir)
@@ -50,7 +50,8 @@ def main():
                     "--no-sandbox",
                 ],
             )
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            # スマホ縦画面（390×844）をメイン基準で起動！
+            page = browser.new_page(viewport={"width": 390, "height": 844})
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
             page.on(
                 "console",
@@ -71,37 +72,42 @@ def main():
 
             s0 = page.evaluate("() => window.__dungeon.state()")
 
-            # 1. PC 斜め（初期状態・地上と地下が一体で見える標準視点）
-            page.evaluate("() => window.__dungeon.setCamera(40, 24, 1.05, -1.8)")
+            # 1. スマホ「全体」ビュー（初期状態）
+            page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "01_pc_diag.png"))
+            page.screenshot(path=str(out_dir / "01_phone_all.png"))
 
-            # 2. PC 横断面（アリの巣観察ケース視点）
-            page.evaluate("() => window.__dungeon.setCamera(18, 8, 0.94, -2.5)")
+            # 2. スマホ「地下アップ」ビュー（アリの巣の穴とちび魔物）
+            page.evaluate("() => window.__dungeon.setView('nest')")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "02_pc_side.png"))
+            page.screenshot(path=str(out_dir / "02_phone_nest_zoom.png"))
 
-            # 3. PC 反対側へ 180° 回転（どの角度から見ても手前の土が開いて中が見える確認）
-            page.evaluate("() => window.__dungeon.setCamera(215, 22, 1.05, -1.8)")
+            # 3. スマホ 立体首振りアングル（-26° 左右に振った時の 3D 奥行き確認）
+            page.evaluate("() => window.__dungeon.setCamera(-24, 12, 0.96, -3.2, -0.6)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "03_pc_rotated.png"))
+            page.screenshot(path=str(out_dir / "03_phone_tilt.png"))
 
-            # 4. 早送り計測（0.1 秒 × 1800 歩 = 3 分間）
+            # 4. 早送り計測（90 秒掘削 → 150 秒地上の城）
             s_mid = page.evaluate("() => window.__dungeon.step(0.1, 900)")
             page.evaluate("() => window.__dungeon.setPolicy('castle')")
-            s_end = page.evaluate("() => window.__dungeon.step(0.1, 1800)")
+            s_end = page.evaluate("() => window.__dungeon.step(0.1, 1500)")
 
-            # 早送り後の広がったダンジョン＆育った城（斜め視点）
-            page.evaluate("() => window.__dungeon.setCamera(42, 25, 1.08, -1.6)")
+            # 広がったアリの巣＋育った城をスマホ「全体」で撮影
+            page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "04_pc_grown.png"))
+            page.screenshot(path=str(out_dir / "04_phone_grown.png"))
 
-            # 5. スマホ縦画面（390×844）
-            page.set_viewport_size({"width": 390, "height": 844})
+            # 5. スマホ「地上」ビュー（PULSAR そのままの森と白い城を斜め見下ろし）
+            page.evaluate("() => window.__dungeon.setView('surface')")
+            page.wait_for_timeout(200)
+            page.screenshot(path=str(out_dir / "05_phone_surface.png"))
+
+            # 6. PC 横画面（1280×800）での全体確認
+            page.set_viewport_size({"width": 1280, "height": 800})
             page.evaluate("() => window.dispatchEvent(new Event('resize'))")
-            page.evaluate("() => window.__dungeon.setCamera(38, 22, 1.35, -1.8)")
+            page.evaluate("() => window.__dungeon.setView('all')")
             page.wait_for_timeout(300)
-            page.screenshot(path=str(out_dir / "05_phone.png"))
+            page.screenshot(path=str(out_dir / "06_pc_all.png"))
 
             browser.close()
     finally:
@@ -112,7 +118,7 @@ def main():
         "webglWarnings": console_warns[:10],
         "t0": s0,
         "t90s": s_mid,
-        "t270s_after_castle_policy": s_end,
+        "t240s_after_castle_policy": s_end,
         "screenshots": sorted(os.listdir(out_dir)),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
