@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { psx } from './psx'
 import {
+  AntLayer,
   AntNest,
   NEST_D,
   NEST_H,
@@ -11,14 +12,18 @@ import {
 } from './antNest'
 
 /**
- * 連続 SDF から Marching Squares で生成する「有機 3D アリの巣断面メッシュ」。
+ * 2 層スライス（「縦に割る」断面）対応の有機 3D アリの巣メッシュ。
  *
- * - 前面の土断面（z = +NEST_D/2）：うねる 6 地層の色＋土粒＋穴のふちの濃い土リム（レンガ模様なし！）
- * - くり抜かれた穴の 3D 内壁（z = +NEST_D/2 → -NEST_D/2 へ輪郭押し出し）：丸い天井・細い坂トンネル・平らな床が 3D で立体化
- * - 穴の奥壁（z = -NEST_D/2）：周囲の地層より一段深く落ち着いた色（松明やクリスタルの光が映える）
- * - 自然ディテール：地表の薄い草地＋小さなアリ塚入口＋枝分かれして垂れる木の根っこ＋小石＋深層の光る鉱脈
- * - 小部屋の中身：温泉（湯気）・光るキノコ・宝箱と金貨・宿・売店・罠・結晶・回転ダンジョンコア
+ * - 手前層（layer 0）：z ∈ [0, +NEST_D]（左半分 / 右半分に分けて保持し、縦割りモードで左半分をパカッと開ける！）
+ * - 奥の層（layer 1）：z ∈ [-NEST_D, 0]（手前層より少し深みのある土色で、奥の世界らしさを演出）
+ * - 連絡口（Portal）：手前層と奥の層を繋ぐ暗いアーチ口＋奥から漏れるほのかな灯り
+ * - SliceMode：
+ *   - `'front'`（手前層）：手前層＋奥の層を両方表示（正面からは手前層、斜めに振ると 2 層の厚みが見える）
+ *   - `'split'`（縦割り）：手前層の左半分をスパッと割り、**左＝奥の層 / 右＝手前層** を同時に鑑賞！
+ *   - `'back'`（奥の層）：手前層を外し、奥の層の断面を全面表示！
  */
+
+export type SliceMode = 'front' | 'split' | 'back'
 
 export interface TorchSpot {
   x: number
@@ -26,9 +31,9 @@ export interface TorchSpot {
   z: number
   color: number
   intensity: number
+  layer: 0 | 1
 }
 
-/** 6 地層の土・岩パレット（表土 → 赤土 → 乾いた粘土 → 茶岩 → 青灰岩盤 → 深層玄武岩） */
 const STRATA_FRONT = [
   new THREE.Color('#9c6e46'),
   new THREE.Color('#8a5b3b'),
@@ -54,7 +59,6 @@ const STRATA_FLOOR = [
   new THREE.Color('#524f68'),
 ]
 
-/** うねる地層のインデックス（連続値 0..5） */
 function strataIndex(x: number, y: number): number {
   const wave = Math.sin(x * 0.38 + 0.7) * 0.45 + Math.sin(x * 0.9 - 1.2) * 0.18 + (noise2(x * 0.5, y * 0.5) - 0.5) * 0.6
   const depth = Math.max(0, -(y + wave))
@@ -74,22 +78,24 @@ const NY = 148
 
 export class AntNestMesh {
   readonly group = new THREE.Group()
-  private readonly meshGroup = new THREE.Group()
-  private readonly propsGroup = new THREE.Group()
-  private readonly topGroup = new THREE.Group()
+  private readonly frontLeftGroup = new THREE.Group()
+  private readonly frontRightGroup = new THREE.Group()
+  private readonly backGroup = new THREE.Group()
+  private readonly shellGroup = new THREE.Group()
+  private cutEdgeMesh: THREE.Mesh | null = null
 
   private lastVersion = -1
+  sliceMode: SliceMode = 'front'
+
   torchSpots: TorchSpot[] = []
   private flames: THREE.Object3D[] = []
   private crystals: THREE.Object3D[] = []
   private steams: THREE.Object3D[] = []
 
-  // 土・岩はレンガ模様（build: true）を使わず、滑らかな地層と頂点カラーで描く！
   private readonly soilMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
   private readonly wallMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
   private readonly backMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
 
-  // 環境・家具マテリアル
   private readonly grassTopMat = psx(new THREE.MeshLambertMaterial({ color: '#5c913a', flatShading: true }))
   private readonly grassEdgeMat = psx(new THREE.MeshLambertMaterial({ color: '#47762e', flatShading: true }))
   private readonly moundMat = psx(new THREE.MeshLambertMaterial({ color: '#9f7048', flatShading: true }))
@@ -112,17 +118,45 @@ export class AntNestMesh {
   private readonly mushCapA = psx(new THREE.MeshLambertMaterial({ color: '#68f0dc', flatShading: true }))
   private readonly mushCapB = psx(new THREE.MeshLambertMaterial({ color: '#d892ff', flatShading: true }))
   private readonly mushStem = psx(new THREE.MeshLambertMaterial({ color: '#eee5d0', flatShading: true }))
+  private readonly portalVoidMat = psx(new THREE.MeshBasicMaterial({ color: '#141018' }))
+  private readonly portalGlowMat = psx(new THREE.MeshBasicMaterial({ color: '#a87dff' }))
 
   constructor() {
-    this.group.add(this.meshGroup)
-    this.group.add(this.topGroup)
-    this.group.add(this.propsGroup)
+    this.group.add(this.shellGroup)
+    this.group.add(this.backGroup)
+    this.group.add(this.frontLeftGroup)
+    this.group.add(this.frontRightGroup)
+  }
+
+  setSliceMode(mode: SliceMode) {
+    this.sliceMode = mode
+    this.applySliceVisibility()
+  }
+
+  private applySliceVisibility() {
+    if (this.sliceMode === 'front') {
+      this.frontLeftGroup.visible = true
+      this.frontRightGroup.visible = true
+      this.backGroup.visible = true
+    } else if (this.sliceMode === 'split') {
+      // 縦割り：左半分をパカッと割って奥の層を露出、右半分は手前層！
+      this.frontLeftGroup.visible = false
+      this.frontRightGroup.visible = true
+      this.backGroup.visible = true
+    } else {
+      // 奥の層を全面表示！
+      this.frontLeftGroup.visible = false
+      this.frontRightGroup.visible = false
+      this.backGroup.visible = true
+    }
+    if (this.cutEdgeMesh) this.cutEdgeMesh.visible = this.sliceMode === 'split'
   }
 
   sync(nest: AntNest) {
     if (nest.version === this.lastVersion) return
     this.rebuild(nest)
     this.lastVersion = nest.version
+    this.applySliceVisibility()
   }
 
   private clearGroup(g: THREE.Group) {
@@ -136,49 +170,72 @@ export class AntNestMesh {
   }
 
   private rebuild(nest: AntNest) {
-    this.clearGroup(this.meshGroup)
-    this.clearGroup(this.topGroup)
-    this.clearGroup(this.propsGroup)
+    this.clearGroup(this.frontLeftGroup)
+    this.clearGroup(this.frontRightGroup)
+    this.clearGroup(this.backGroup)
+    this.clearGroup(this.shellGroup)
+    this.cutEdgeMesh = null
     this.torchSpots = []
     this.flames = []
     this.crystals = []
     this.steams = []
 
+    // 1. 手前層（layer 0：z ∈ [0, +NEST_D]）を左半分・右半分に分けてビルド（縦割り対応！）
+    this.buildLayer(nest.front, 0, NEST_D, 1.0, this.frontLeftGroup, this.frontRightGroup)
+
+    // 2. 奥の層（layer 1：z ∈ [-NEST_D, 0]）をビルド（少し深みのある土色）
+    this.buildLayer(nest.back, -NEST_D, 0, 0.88, this.backGroup, this.backGroup)
+
+    // 3. 縦割り（split）の境目 x = 0 に見える手前層の切断面（split 時のみ表示して front 時の継ぎ目をゼロに）
+    const cutMat = psx(new THREE.MeshLambertMaterial({ color: '#5c4132', flatShading: true }))
+    const cutEdge = new THREE.Mesh(new THREE.BoxGeometry(0.08, NEST_H + 0.1, NEST_D), cutMat)
+    cutEdge.position.set(0.04, -NEST_H / 2, NEST_D / 2)
+    cutEdge.userData.noShadow = true
+    cutEdge.visible = this.sliceMode === 'split'
+    this.frontRightGroup.add(cutEdge)
+    this.cutEdgeMesh = cutEdge
+
+    // 4. 外殻（左右側面・底盤・背面フタ・表土・アリ塚）
+    this.buildShellAndTop(nest)
+  }
+
+  private buildLayer(
+    layer: AntLayer,
+    zBack: number,
+    zFront: number,
+    tintMul: number,
+    leftTarget: THREE.Group,
+    rightTarget: THREE.Group,
+  ) {
     const x0 = -NEST_W / 2
     const y0 = -NEST_H
     const dx = NEST_W / NX
     const dy = NEST_H / NY
-    const zFront = NEST_D / 2
-    const zBack = -NEST_D / 2
+    const zMid = (zFront + zBack) * 0.5
+    const splitLR = leftTarget !== rightTarget
 
-    // 1. SDF フィールドをグリッド頂点 (NX+1) × (NY+1) で一括評価
     const stride = NX + 1
     const field = new Float32Array((NX + 1) * (NY + 1))
     for (let iy = 0; iy <= NY; iy++) {
       const y = y0 + iy * dy
       for (let ix = 0; ix <= NX; ix++) {
         const x = x0 + ix * dx
-        field[iy * stride + ix] = nest.sampleField(x, y)
+        field[iy * stride + ix] = layer.sampleField(x, y)
       }
     }
 
-    // 2. 前面の土断面 + 3D 押し出し内壁 + 穴の奥壁を Marching Squares で構築
-    const frontPos: number[] = []
-    const frontCol: number[] = []
-    const wallPos: number[] = []
-    const wallCol: number[] = []
-    const backPos: number[] = []
-    const backCol: number[] = []
+    type Bucket = { frontP: number[]; frontC: number[]; wallP: number[]; wallC: number[]; backP: number[]; backC: number[] }
+    const makeBucket = (): Bucket => ({ frontP: [], frontC: [], wallP: [], wallC: [], backP: [], backC: [] })
+    const bL = makeBucket()
+    const bR = splitLR ? makeBucket() : bL
 
     const tmpC = new THREE.Color()
     const frontColorAt = (x: number, y: number, sdfVal: number): [number, number, number] => {
       const si = strataIndex(x, y)
       samplePalette(STRATA_FRONT, si, tmpC)
-      // 土のつぶ感（ドット絵らしい柔らかいむら）
-      const grain = (noise2(x * 3.4, y * 3.4) - 0.5) * 0.14 + (noise2(x * 8.2, y * 8.2) - 0.5) * 0.08
-      // 穴のふち（sdf が 0〜0.28）を一段濃くして、くり抜かれたエッジをクッキリさせる！
+      const grain = (noise2(x * 3.4 + layer.layerIndex * 7, y * 3.4) - 0.5) * 0.14 + (noise2(x * 8.2, y * 8.2) - 0.5) * 0.08
       const rim = sdfVal < 0.28 ? 0.72 + (sdfVal / 0.28) * 0.28 : 1.0
-      const k = (1.0 + grain) * rim
+      const k = (1.0 + grain) * rim * tintMul
       return [
         Math.min(1, Math.max(0, tmpC.r * k)),
         Math.min(1, Math.max(0, tmpC.g * k)),
@@ -186,26 +243,20 @@ export class AntNestMesh {
       ]
     }
 
-    const pushFrontTri = (ax: number, ay: number, ad: number, bx: number, by: number, bd: number, cx: number, cy: number, cd: number) => {
-      frontPos.push(ax, ay, zFront, bx, by, zFront, cx, cy, zFront)
-      const ca = frontColorAt(ax, ay, ad)
-      const cb = frontColorAt(bx, by, bd)
-      const cc = frontColorAt(cx, cy, cd)
-      frontCol.push(...ca, ...cb, ...cc)
+    const pushFrontTri = (B: Bucket, ax: number, ay: number, ad: number, bx: number, by: number, bd: number, cx: number, cy: number, cd: number) => {
+      B.frontP.push(ax, ay, zFront, bx, by, zFront, cx, cy, zFront)
+      B.frontC.push(...frontColorAt(ax, ay, ad), ...frontColorAt(bx, by, bd), ...frontColorAt(cx, cy, cd))
     }
 
-    const pushWallQuad = (ax: number, ay: number, bx: number, by: number) => {
-      // 辺 (ax,ay)->(bx,by) の内側向き法線を求め、床（上向き）・天井（下向き）・側壁で色を変える
+    const pushWallQuad = (B: Bucket, ax: number, ay: number, bx: number, by: number) => {
       const ex = bx - ax
       const ey = by - ay
       const elen = Math.hypot(ex, ey) || 1
-      // 法線は (-ey, ex) / elen（時計回り・反時計回りの両方を見やすくするため両面描画にせず正しい向きへ）
       const nx = -ey / elen
       const ny = ex / elen
       const mx = (ax + bx) * 0.5
       const my = (ay + by) * 0.5
-      // 中心から少し法線方向へ進んで穴側（sdf < 0）なら向き OK、土側なら反転
-      const probe = nest.sampleField(mx + nx * 0.06, my + ny * 0.06)
+      const probe = layer.sampleField(mx + nx * 0.06, my + ny * 0.06)
       let x1 = ax
       let y1 = ay
       let x2 = bx
@@ -220,46 +271,34 @@ export class AntNestMesh {
       }
       const si = strataIndex(mx, my)
       if (inNy > 0.45) {
-        // 床面（踏み固めた明るい土）
         samplePalette(STRATA_FLOOR, si, tmpC)
       } else if (inNy < -0.45) {
-        // 天井面（濃い影の土）
         samplePalette(STRATA_BACK, si, tmpC)
         tmpC.multiplyScalar(0.9)
       } else {
-        // 側壁（中間の土色）
         samplePalette(STRATA_FRONT, si, tmpC)
         tmpC.multiplyScalar(0.76)
       }
+      tmpC.multiplyScalar(tintMul)
       const r1 = tmpC.r
       const g1 = tmpC.g
       const b1 = tmpC.b
-      // 奥側ほど少し暗く（AO グラデーション）
       const r2 = r1 * 0.72
       const g2 = g1 * 0.72
       const b2 = b1 * 0.72
 
-      // 2 三角形（手前 zFront → 奥 zBack）
-      wallPos.push(
-        x1, y1, zFront,
-        x2, y2, zFront,
-        x2, y2, zBack,
-        x1, y1, zFront,
-        x2, y2, zBack,
-        x1, y1, zBack,
-      )
-      wallCol.push(r1, g1, b1, r1, g1, b1, r2, g2, b2, r1, g1, b1, r2, g2, b2, r2, g2, b2)
+      B.wallP.push(x1, y1, zFront, x2, y2, zFront, x2, y2, zBack, x1, y1, zFront, x2, y2, zBack, x1, y1, zBack)
+      B.wallC.push(r1, g1, b1, r1, g1, b1, r2, g2, b2, r1, g1, b1, r2, g2, b2, r2, g2, b2)
     }
 
-    // Marching Squares ループ
     for (let iy = 0; iy < NY; iy++) {
       const yB = y0 + iy * dy
       const yT = yB + dy
       for (let ix = 0; ix < NX; ix++) {
         const xL = x0 + ix * dx
         const xR = xL + dx
+        const B = splitLR && (xL + xR) * 0.5 >= 0 ? bR : bL
 
-        // 4 隅（左下 0, 右下 1, 右上 2, 左上 3）
         const d0 = field[iy * stride + ix]
         const d1 = field[iy * stride + ix + 1]
         const d2 = field[(iy + 1) * stride + ix + 1]
@@ -270,32 +309,25 @@ export class AntNestMesh {
         const s2 = d2 >= 0
         const s3 = d3 >= 0
 
-        // 奥壁は穴の周辺だけに張る（全面でも良いが穴の後ろだけで軽い）
         if (!s0 || !s1 || !s2 || !s3) {
           const si = strataIndex((xL + xR) * 0.5, (yB + yT) * 0.5)
           samplePalette(STRATA_BACK, si, tmpC)
-          const gr = 0.94 + noise2(xL * 2.7, yB * 2.7) * 0.14
+          const gr = (0.94 + noise2(xL * 2.7, yB * 2.7) * 0.14) * tintMul
           const br = tmpC.r * gr
           const bg = tmpC.g * gr
           const bb = tmpC.b * gr
-          backPos.push(
-            xL, yB, zBack, xR, yB, zBack, xR, yT, zBack,
-            xL, yB, zBack, xR, yT, zBack, xL, yT, zBack,
-          )
-          for (let k = 0; k < 6; k++) backCol.push(br, bg, bb)
+          B.backP.push(xL, yB, zBack, xR, yB, zBack, xR, yT, zBack, xL, yB, zBack, xR, yT, zBack, xL, yT, zBack)
+          for (let k = 0; k < 6; k++) B.backC.push(br, bg, bb)
         }
 
-        // 4 隅すべて穴 → 前面の土なし
         if (!s0 && !s1 && !s2 && !s3) continue
 
-        // 4 隅すべて土 → そのまま 2 三角形
         if (s0 && s1 && s2 && s3) {
-          pushFrontTri(xL, yB, d0, xR, yB, d1, xR, yT, d2)
-          pushFrontTri(xL, yB, d0, xR, yT, d2, xL, yT, d3)
+          pushFrontTri(B, xL, yB, d0, xR, yB, d1, xR, yT, d2)
+          pushFrontTri(B, xL, yB, d0, xR, yT, d2, xL, yT, d3)
           continue
         }
 
-        // 境界セル：4 隅を順にたどって「土側（d >= 0）」のクリップ多角形と輪郭線分を抽出
         const corners: [number, number, number][] = [
           [xL, yB, d0],
           [xR, yB, d1],
@@ -304,206 +336,235 @@ export class AntNestMesh {
         ]
         const poly: [number, number, number][] = []
         const crossPts: [number, number][] = []
-
         for (let i = 0; i < 4; i++) {
           const A = corners[i]
-          const B = corners[(i + 1) % 4]
+          const Bpt = corners[(i + 1) % 4]
           const inA = A[2] >= 0
-          const inB = B[2] >= 0
+          const inB = Bpt[2] >= 0
           if (inA) poly.push(A)
           if (inA !== inB) {
-            const t = A[2] / (A[2] - B[2])
-            const px = A[0] + (B[0] - A[0]) * t
-            const py = A[1] + (B[1] - A[1]) * t
+            const t = A[2] / (A[2] - Bpt[2])
+            const px = A[0] + (Bpt[0] - A[0]) * t
+            const py = A[1] + (Bpt[1] - A[1]) * t
             poly.push([px, py, 0])
             crossPts.push([px, py])
           }
         }
 
-        // 土側の多角形をファン分割
         for (let i = 1; i < poly.length - 1; i++) {
-          pushFrontTri(
-            poly[0][0], poly[0][1], poly[0][2],
-            poly[i][0], poly[i][1], poly[i][2],
-            poly[i + 1][0], poly[i + 1][1], poly[i + 1][2],
-          )
+          pushFrontTri(B, poly[0][0], poly[0][1], poly[0][2], poly[i][0], poly[i][1], poly[i][2], poly[i + 1][0], poly[i + 1][1], poly[i + 1][2])
         }
-
-        // 輪郭線分を 3D 内壁として奥へ押し出す
         if (crossPts.length === 2) {
-          pushWallQuad(crossPts[0][0], crossPts[0][1], crossPts[1][0], crossPts[1][1])
+          pushWallQuad(B, crossPts[0][0], crossPts[0][1], crossPts[1][0], crossPts[1][1])
         } else if (crossPts.length === 4) {
-          pushWallQuad(crossPts[0][0], crossPts[0][1], crossPts[1][0], crossPts[1][1])
-          pushWallQuad(crossPts[2][0], crossPts[2][1], crossPts[3][0], crossPts[3][1])
+          pushWallQuad(B, crossPts[0][0], crossPts[0][1], crossPts[1][0], crossPts[1][1])
+          pushWallQuad(B, crossPts[2][0], crossPts[2][1], crossPts[3][0], crossPts[3][1])
         }
       }
     }
 
-    const addBuiltMesh = (pos: number[], col: number[], mat: THREE.Material) => {
-      if (!pos.length) return
-      const g = new THREE.BufferGeometry()
-      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
-      g.computeVertexNormals()
-      const m = new THREE.Mesh(g, mat)
-      m.userData.noShadow = true
-      this.meshGroup.add(m)
+    const flush = (B: Bucket, target: THREE.Group) => {
+      const add = (pos: number[], col: number[], mat: THREE.Material) => {
+        if (!pos.length) return
+        const g = new THREE.BufferGeometry()
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+        g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+        g.computeVertexNormals()
+        const m = new THREE.Mesh(g, mat)
+        m.userData.noShadow = true
+        target.add(m)
+      }
+      add(B.frontP, B.frontC, this.soilMat)
+      add(B.wallP, B.wallC, this.wallMat)
+      add(B.backP, B.backC, this.backMat)
     }
 
-    addBuiltMesh(frontPos, frontCol, this.soilMat)
-    addBuiltMesh(wallPos, wallCol, this.wallMat)
-    addBuiltMesh(backPos, backCol, this.backMat)
+    flush(bL, leftTarget)
+    if (splitLR) flush(bR, rightTarget)
 
-    // 3. テラリウムの外側面・底面・背面のフタ（斜めから見てもブロックの厚みが綺麗に見える）
-    this.buildBlockShell()
+    // 小石・鉱石ディテール
+    const zDet = zFront + 0.04
+    for (let i = 0; i < 36; i++) {
+      const h1 = noise2(i * 3.17 + layer.layerIndex * 19, 1.9)
+      const h2 = noise2(2.3, i * 4.71 + layer.layerIndex * 23)
+      const x = (h1 - 0.5) * (NEST_W - 1.2)
+      const y = -0.9 - h2 * (NEST_H - 1.6)
+      if (layer.sampleField(x, y) < 0.36) continue
+      const target = splitLR && x >= 0 ? rightTarget : leftTarget
+      if (y > -9.2) {
+        const r = 0.12 + (i % 4) * 0.032
+        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), this.pebbleMat)
+        rock.position.set(x, y, zDet)
+        rock.scale.set(1.25, 0.78, 0.45)
+        rock.rotation.set(h1 * 3, h2 * 3, h1 * 2)
+        rock.userData.noShadow = true
+        target.add(rock)
+      } else {
+        const ore = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.12 + (i % 3) * 0.028, 0),
+          i % 2 === 0 ? this.oreCyanMat : this.oreGoldMat,
+        )
+        ore.position.set(x, y, zDet)
+        ore.rotation.set(0.4, h1 * 3, h2 * 2)
+        ore.userData.noShadow = true
+        target.add(ore)
+      }
+    }
 
-    // 4. 地表の薄い草の層＋小さなアリ塚入口＋枝分かれした木の根っこ
-    this.buildTopSoilAndRoots(nest)
-
-    // 5. 未掘削の土の中に埋まった小石・深層鉱石
-    this.buildSoilDetails(nest)
-
-    // 6. 各小部屋の 3D ミニチュア小物と松明・クリスタル光源
-    for (const ch of nest.chambers) {
-      this.populateChamber(ch)
+    // 小部屋ミニチュア＆連絡口＆松明
+    for (const ch of layer.chambers) {
+      const target = splitLR && ch.x >= 0 ? rightTarget : leftTarget
+      this.populateChamber(ch, zMid, zBack, target)
     }
   }
 
-  /** ブロック左右側面・底面・背面の土殻 */
-  private buildBlockShell() {
+  private buildShellAndTop(nest: AntNest) {
     const sideMat = psx(new THREE.MeshLambertMaterial({ color: '#4d3b32', flatShading: true }))
     const bedMat = psx(new THREE.MeshLambertMaterial({ color: '#282636', flatShading: true }))
-    for (const sx of [-1, 1]) {
-      const side = new THREE.Mesh(new THREE.BoxGeometry(0.18, NEST_H + 0.3, NEST_D + 0.04), sideMat)
-      side.position.set(sx * (NEST_W / 2 + 0.08), -NEST_H / 2 - 0.05, 0)
-      side.userData.noShadow = true
-      this.meshGroup.add(side)
-    }
-    const bottom = new THREE.Mesh(new THREE.BoxGeometry(NEST_W + 0.34, 0.55, NEST_D + 0.16), bedMat)
+    const totalD = NEST_D * 2
+
+    // 左右の外側面（奥の層まで 2 層分の厚み！）
+    const leftSide = new THREE.Mesh(new THREE.BoxGeometry(0.18, NEST_H + 0.3, NEST_D + 0.04), sideMat)
+    leftSide.position.set(-NEST_W / 2 - 0.08, -NEST_H / 2 - 0.05, -NEST_D / 2)
+    leftSide.userData.noShadow = true
+    this.backGroup.add(leftSide)
+
+    const leftSideFront = new THREE.Mesh(new THREE.BoxGeometry(0.18, NEST_H + 0.3, NEST_D + 0.04), sideMat)
+    leftSideFront.position.set(-NEST_W / 2 - 0.08, -NEST_H / 2 - 0.05, NEST_D / 2)
+    leftSideFront.userData.noShadow = true
+    this.frontLeftGroup.add(leftSideFront)
+
+    const rightSideBack = new THREE.Mesh(new THREE.BoxGeometry(0.18, NEST_H + 0.3, NEST_D + 0.04), sideMat)
+    rightSideBack.position.set(NEST_W / 2 + 0.08, -NEST_H / 2 - 0.05, -NEST_D / 2)
+    rightSideBack.userData.noShadow = true
+    this.backGroup.add(rightSideBack)
+
+    const rightSideFront = new THREE.Mesh(new THREE.BoxGeometry(0.18, NEST_H + 0.3, NEST_D + 0.04), sideMat)
+    rightSideFront.position.set(NEST_W / 2 + 0.08, -NEST_H / 2 - 0.05, NEST_D / 2)
+    rightSideFront.userData.noShadow = true
+    this.frontRightGroup.add(rightSideFront)
+
+    // 底盤＆背面フタ
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(NEST_W + 0.34, 0.55, totalD + 0.16), bedMat)
     bottom.position.set(0, -NEST_H - 0.25, 0)
     bottom.userData.noShadow = true
-    this.meshGroup.add(bottom)
+    this.shellGroup.add(bottom)
 
     const backSeal = new THREE.Mesh(new THREE.BoxGeometry(NEST_W + 0.2, NEST_H + 0.2, 0.16), bedMat)
-    backSeal.position.set(0, -NEST_H / 2, -NEST_D / 2 - 0.09)
+    backSeal.position.set(0, -NEST_H / 2, -NEST_D - 0.09)
     backSeal.userData.noShadow = true
-    this.meshGroup.add(backSeal)
-  }
+    this.shellGroup.add(backSeal)
 
-  /** 地表の薄い草の表土・アリ塚の入口・枝分かれして地下へ垂れる木の根っこ */
-  private buildTopSoilAndRoots(nest: AntNest) {
-    // 薄い草の表土（地上は後で PULSAR と合体するので今はすっきり薄い芝とアリ塚だけ）
-    const topGrass = new THREE.Mesh(new THREE.BoxGeometry(NEST_W + 0.32, 0.28, NEST_D + 0.12), this.grassTopMat)
-    topGrass.position.set(0, 0.14, 0)
-    topGrass.userData.noShadow = true
-    this.topGroup.add(topGrass)
+    // 表土（奥の層分は常に表示、手前層分は左右に分割して縦割り時に綺麗に割れる！）
+    const topBack = new THREE.Mesh(new THREE.BoxGeometry(NEST_W + 0.32, 0.28, NEST_D + 0.08), this.grassTopMat)
+    topBack.position.set(0, 0.14, -NEST_D / 2)
+    topBack.userData.noShadow = true
+    this.backGroup.add(topBack)
 
-    // 草のたれ下がりギザギザ（アリの巣イラスト風の表土の縁）
+    const topFL = new THREE.Mesh(new THREE.BoxGeometry(NEST_W / 2 + 0.16, 0.28, NEST_D + 0.08), this.grassTopMat)
+    topFL.position.set(-NEST_W / 4 - 0.08, 0.14, NEST_D / 2)
+    topFL.userData.noShadow = true
+    this.frontLeftGroup.add(topFL)
+
+    const topFR = new THREE.Mesh(new THREE.BoxGeometry(NEST_W / 2 + 0.16, 0.28, NEST_D + 0.08), this.grassTopMat)
+    topFR.position.set(NEST_W / 4 + 0.08, 0.14, NEST_D / 2)
+    topFR.userData.noShadow = true
+    this.frontRightGroup.add(topFR)
+
+    // 表土ギザギザ＆木の根っこ（手前層＋奥の層）
     for (let i = 0; i < 18; i++) {
       const gx = -NEST_W / 2 + 0.4 + (i / 17) * (NEST_W - 0.8)
-      const gh = 0.14 + (noise2(gx * 2.1, 1.3) * 0.22)
-      const tuft = new THREE.Mesh(new THREE.BoxGeometry(0.46, gh, 0.12), this.grassEdgeMat)
-      tuft.position.set(gx, -gh * 0.35, NEST_D / 2 + 0.04)
-      tuft.userData.noShadow = true
-      this.topGroup.add(tuft)
+      const gh = 0.14 + noise2(gx * 2.1, 1.3) * 0.22
+      const tuftF = new THREE.Mesh(new THREE.BoxGeometry(0.46, gh, 0.12), this.grassEdgeMat)
+      tuftF.position.set(gx, -gh * 0.35, NEST_D + 0.04)
+      tuftF.userData.noShadow = true
+      ;(gx < 0 ? this.frontLeftGroup : this.frontRightGroup).add(tuftF)
+
+      const tuftB = new THREE.Mesh(new THREE.BoxGeometry(0.46, gh, 0.12), this.grassEdgeMat)
+      tuftB.position.set(gx, -gh * 0.35, 0.04)
+      tuftB.userData.noShadow = true
+      this.backGroup.add(tuftB)
     }
 
-    // 入口の小さなアリ塚（土のもりあがり＋くぼんだ入口穴）
-    const ent = nest.chambers[0]
+    // アリ塚入口（手前層の入口の真上）
+    const ent = nest.front.chambers[0]
     if (ent) {
-      const mx = ent.x
+      const target = ent.x < 0 ? this.frontLeftGroup : this.frontRightGroup
       const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 1.05, 0.42, 8), this.moundMat)
-      mound.position.set(mx, 0.38, 0)
+      mound.position.set(ent.x, 0.38, NEST_D / 2)
       mound.scale.set(1.15, 1, 0.72)
-      this.topGroup.add(mound)
+      target.add(mound)
       const hole = new THREE.Mesh(
         new THREE.CylinderGeometry(0.24, 0.22, 0.14, 8),
         psx(new THREE.MeshBasicMaterial({ color: '#1b1310' })),
       )
-      hole.position.set(mx, 0.54, 0.04)
+      hole.position.set(ent.x, 0.54, NEST_D / 2 + 0.04)
       hole.userData.noShadow = true
-      this.topGroup.add(hole)
+      target.add(hole)
     }
 
-    // 枝分かれして地下へ垂れ下がる木の根っこ（表層〜浅層に 6 本）
+    // 木の根っこ（手前層の前面と奥の層の前面の両方に垂らす）
     const rootXs = [-5.2, -3.1, -1.6, 1.9, 3.8, 5.4]
     rootXs.forEach((rx, idx) => {
-      const mainLen = 1.4 + noise2(rx * 1.3, idx * 3.7) * 2.1
-      const z = NEST_D / 2 + 0.03
-      let cx = rx
-      let cy = 0.0
-      const segs = 4
-      for (let s = 0; s < segs; s++) {
-        const sl = mainLen / segs
-        const tilt = (noise2(rx + s * 2.1, idx) - 0.5) * 0.65
-        const thick = 0.11 * (1 - s * 0.2)
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(thick, sl * 1.1, 0.08), this.rootMat)
-        seg.position.set(cx + Math.sin(tilt) * sl * 0.5, cy - Math.cos(tilt) * sl * 0.5, z)
-        seg.rotation.z = tilt
-        seg.userData.noShadow = true
-        this.topGroup.add(seg)
-        // 小枝の分岐
-        if (s === 1 || s === 2) {
-          const bTilt = tilt + (s % 2 === 0 ? 0.65 : -0.65)
-          const br = new THREE.Mesh(new THREE.BoxGeometry(thick * 0.65, sl * 0.75, 0.07), this.rootMat)
-          br.position.set(cx + Math.sin(bTilt) * sl * 0.35, cy - Math.cos(bTilt) * sl * 0.35, z)
-          br.rotation.z = bTilt
-          br.userData.noShadow = true
-          this.topGroup.add(br)
+      const mainLen = 1.4 + noise2(rx * 1.3, idx * 3.7) * 2.0
+      const addRootAt = (zPos: number, target: THREE.Group) => {
+        let cx = rx
+        let cy = 0.0
+        for (let s = 0; s < 4; s++) {
+          const sl = mainLen / 4
+          const tilt = (noise2(rx + s * 2.1, idx) - 0.5) * 0.65
+          const thick = 0.11 * (1 - s * 0.2)
+          const seg = new THREE.Mesh(new THREE.BoxGeometry(thick, sl * 1.1, 0.08), this.rootMat)
+          seg.position.set(cx + Math.sin(tilt) * sl * 0.5, cy - Math.cos(tilt) * sl * 0.5, zPos)
+          seg.rotation.z = tilt
+          seg.userData.noShadow = true
+          target.add(seg)
+          if (s === 1 || s === 2) {
+            const bTilt = tilt + (s % 2 === 0 ? 0.65 : -0.65)
+            const br = new THREE.Mesh(new THREE.BoxGeometry(thick * 0.65, sl * 0.75, 0.07), this.rootMat)
+            br.position.set(cx + Math.sin(bTilt) * sl * 0.35, cy - Math.cos(bTilt) * sl * 0.35, zPos)
+            br.rotation.z = bTilt
+            br.userData.noShadow = true
+            target.add(br)
+          }
+          cx += Math.sin(tilt) * sl
+          cy -= Math.cos(tilt) * sl
         }
-        cx += Math.sin(tilt) * sl
-        cy -= Math.cos(tilt) * sl
       }
+      addRootAt(NEST_D + 0.03, rx < 0 ? this.frontLeftGroup : this.frontRightGroup)
+      addRootAt(0.03, this.backGroup)
     })
   }
 
-  /** 土の断面に埋まった丸い小石・深層の光る結晶脈（掘られていない土の上だけに出す） */
-  private buildSoilDetails(nest: AntNest) {
-    const z = NEST_D / 2 + 0.04
-    for (let i = 0; i < 42; i++) {
-      const h1 = noise2(i * 3.17 + nest.seed * 0.01, 1.9)
-      const h2 = noise2(2.3, i * 4.71 + nest.seed * 0.01)
-      const x = (h1 - 0.5) * (NEST_W - 1.2)
-      const y = -0.9 - h2 * (NEST_H - 1.6)
-      // 穴のすぐそば・穴の中には出さない
-      if (nest.sampleField(x, y) < 0.38) continue
-
-      if (y > -9.2) {
-        // 浅層〜中層：丸い小石
-        const r = 0.12 + (i % 4) * 0.035
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), this.pebbleMat)
-        rock.position.set(x, y, z)
-        rock.scale.set(1.25, 0.78, 0.45)
-        rock.rotation.set(h1 * 3, h2 * 3, h1 * 2)
-        rock.userData.noShadow = true
-        this.propsGroup.add(rock)
-      } else {
-        // 深層：きらめく鉱石・魔石
-        const ore = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.12 + (i % 3) * 0.03, 0),
-          i % 2 === 0 ? this.oreCyanMat : this.oreGoldMat,
-        )
-        ore.position.set(x, y, z)
-        ore.rotation.set(0.4, h1 * 3, h2 * 2)
-        ore.userData.noShadow = true
-        this.propsGroup.add(ore)
-      }
-    }
-  }
-
-  /** 各小部屋の 3D ミニチュア小物と松明・クリスタル光源 */
-  private populateChamber(ch: Chamber) {
+  private populateChamber(ch: Chamber, zMid: number, zBack: number, target: THREE.Group) {
     const g = new THREE.Group()
-    g.position.set(ch.x, ch.floorY, 0)
-    const backZ = -0.26
+    g.position.set(ch.x, ch.floorY, zMid)
+    const backLocalZ = zBack - zMid + 0.12
 
-    this.addChamberProps(g, ch.kind, ch, backZ)
+    // 奥の層（または手前層）へ抜ける「奥行き連絡アーチ口」
+    if (ch.hasPortal) {
+      const archFrame = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.18, 7), this.stoneMat)
+      archFrame.rotation.x = Math.PI / 2
+      archFrame.position.set(0.32, 0.42, backLocalZ)
+      g.add(archFrame)
+      const archHole = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.22, 7), this.portalVoidMat)
+      archHole.rotation.x = Math.PI / 2
+      archHole.position.set(0.32, 0.38, backLocalZ + 0.02)
+      archHole.userData.noShadow = true
+      g.add(archHole)
+      // 奥からほのかに漏れる紫〜暖色の灯りサイン（奥の層があることが視覚的に伝わる！）
+      const glow = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 6), this.portalGlowMat)
+      glow.position.set(0.32, 0.46, backLocalZ + 0.06)
+      glow.userData.noShadow = true
+      g.add(glow)
+    }
 
-    // 奥壁の松明
+    this.addChamberProps(g, ch.kind, ch, -0.22)
+
     if (ch.torch) {
-      const tx = ch.kind === 'core' ? 0 : -ch.rx * 0.48
-      const ty = Math.min(ch.ry * 0.58, 0.85)
-      const tz = -NEST_D / 2 + 0.28
+      const tx = ch.kind === 'core' ? 0 : -ch.rx * 0.46
+      const ty = Math.min(ch.ry * 0.56, 0.88)
+      const tz = backLocalZ + 0.14
       if (ch.kind !== 'core' && ch.kind !== 'crystal') {
         const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.3, 5), this.darkWoodMat)
         stick.position.set(tx, ty - 0.14, tz)
@@ -518,7 +579,7 @@ export class AntNestMesh {
       this.torchSpots.push({
         x: ch.x + tx,
         y: ch.floorY + ty + 0.1,
-        z: 0.38,
+        z: zMid + 0.4,
         color:
           ch.kind === 'core'
             ? 0xc48cff
@@ -528,66 +589,66 @@ export class AntNestMesh {
                 ? 0x72f0b8
                 : 0xffb24c,
         intensity: ch.kind === 'core' ? 3.2 : 2.1,
+        layer: ch.layer,
       })
     }
 
-    this.propsGroup.add(g)
+    target.add(g)
   }
 
   private addChamberProps(g: THREE.Group, kind: ChamberKind, ch: Chamber, backZ: number) {
     switch (kind) {
       case 'entrance': {
-        // 小さな木の道標・ランタン・敷物
-        const rug = new THREE.Mesh(new THREE.BoxGeometry(ch.rx * 1.1, 0.05, 0.65), this.redClothMat)
+        const rug = new THREE.Mesh(new THREE.BoxGeometry(ch.rx * 1.0, 0.05, 0.65), this.redClothMat)
         rug.position.set(0, 0.03, 0.05)
         g.add(rug)
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.3, 0.32), this.woodMat)
-        crate.position.set(ch.rx * 0.36, 0.15, backZ)
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.32, 0.34), this.woodMat)
+        crate.position.set(-ch.rx * 0.34, 0.16, backZ)
         g.add(crate)
         break
       }
       case 'inn': {
-        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.2, 0.56), this.darkWoodMat)
-        frame.position.set(0.05, 0.1, backZ)
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.22, 0.58), this.darkWoodMat)
+        frame.position.set(-0.1, 0.11, backZ)
         g.add(frame)
-        const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.13, 0.5), this.redClothMat)
-        blanket.position.set(0.16, 0.24, backZ)
+        const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.14, 0.52), this.redClothMat)
+        blanket.position.set(0.02, 0.26, backZ)
         g.add(blanket)
-        const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.4), this.creamMat)
-        pillow.position.set(-0.24, 0.24, backZ)
+        const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.42), this.creamMat)
+        pillow.position.set(-0.4, 0.26, backZ)
         g.add(pillow)
         break
       }
       case 'shop': {
-        const counter = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.36, 0.38), this.woodMat)
-        counter.position.set(0, 0.18, backZ)
+        const counter = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.38, 0.4), this.woodMat)
+        counter.position.set(-0.1, 0.19, backZ)
         g.add(counter)
         const cols = ['#ff5e6c', '#54c8ff', '#7ce86a']
         cols.forEach((col, i) => {
           const b = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.055, 0.075, 0.18, 6),
+            new THREE.CylinderGeometry(0.06, 0.08, 0.2, 6),
             psx(new THREE.MeshBasicMaterial({ color: col })),
           )
-          b.position.set(-0.24 + i * 0.24, 0.45, backZ)
+          b.position.set(-0.36 + i * 0.26, 0.47, backZ)
           b.userData.noShadow = true
           g.add(b)
         })
         break
       }
       case 'onsen': {
-        const w = Math.min(1.45, ch.rx * 1.25)
-        const rim = new THREE.Mesh(new THREE.BoxGeometry(w, 0.26, 0.88), this.stoneMat)
-        rim.position.set(0, 0.13, -0.05)
+        const w = Math.min(1.65, ch.rx * 1.15)
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(w, 0.28, 0.88), this.stoneMat)
+        rim.position.set(-0.1, 0.14, -0.05)
         g.add(rim)
         const water = new THREE.Mesh(new THREE.BoxGeometry(w - 0.22, 0.1, 0.68), this.waterMat)
-        water.position.set(0, 0.24, -0.05)
+        water.position.set(-0.1, 0.25, -0.05)
         water.userData.noShadow = true
         g.add(water)
         for (let i = 0; i < 3; i++) {
-          const st = new THREE.Mesh(new THREE.IcosahedronGeometry(0.1 + i * 0.015, 0), this.steamMat)
-          st.position.set(-0.24 + i * 0.24, 0.46 + i * 0.16, -0.04)
+          const st = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11 + i * 0.015, 0), this.steamMat)
+          st.position.set(-0.36 + i * 0.26, 0.48 + i * 0.16, -0.04)
           st.userData.phase = i * 2.1 + ch.seed * 0.001
-          st.userData.baseY = 0.38
+          st.userData.baseY = 0.4
           st.userData.noShadow = true
           g.add(st)
           this.steams.push(st)
@@ -596,12 +657,12 @@ export class AntNestMesh {
       }
       case 'mushroom': {
         const spots: [number, number, number, boolean][] = [
-          [-ch.rx * 0.35, -0.18, 0.36, true],
-          [0.05, -0.34, 0.46, false],
-          [ch.rx * 0.36, -0.12, 0.3, true],
+          [-ch.rx * 0.34, -0.14, 0.4, true],
+          [-0.02, -0.32, 0.52, false],
+          [ch.rx * 0.3, -0.1, 0.34, true],
         ]
         for (const [mx, mz, h, cyan] of spots) {
-          const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, h, 6), this.mushStem)
+          const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.095, h, 6), this.mushStem)
           stem.position.set(mx, h / 2, mz)
           g.add(stem)
           const cap = new THREE.Mesh(
@@ -614,15 +675,15 @@ export class AntNestMesh {
         break
       }
       case 'treasury': {
-        const chest = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.36, 0.4), this.darkWoodMat)
-        chest.position.set(0, 0.18, backZ)
+        const chest = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.38, 0.42), this.darkWoodMat)
+        chest.position.set(-0.12, 0.19, backZ)
         g.add(chest)
-        const lid = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.44), this.goldMat)
-        lid.position.set(0, 0.4, backZ)
+        const lid = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.13, 0.46), this.goldMat)
+        lid.position.set(-0.12, 0.42, backZ)
         g.add(lid)
         for (const [gx, gz, s] of [
-          [-0.42, 0.08, 0.22],
-          [0.42, 0.06, 0.24],
+          [-0.56, 0.08, 0.24],
+          [0.34, 0.06, 0.25],
         ]) {
           const pile = new THREE.Mesh(new THREE.ConeGeometry(s, s * 0.85, 6), this.goldMat)
           pile.position.set(gx, s * 0.42, gz)
@@ -631,13 +692,13 @@ export class AntNestMesh {
         break
       }
       case 'trap': {
-        const plate = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.2, ch.rx * 1.1), 0.07, 0.78), this.ironMat)
-        plate.position.set(0, 0.04, -0.05)
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.3, ch.rx * 1.05), 0.07, 0.78), this.ironMat)
+        plate.position.set(-0.08, 0.04, -0.05)
         g.add(plate)
-        for (const sx of [-0.3, 0, 0.3]) {
+        for (const sx of [-0.36, -0.06, 0.24]) {
           for (const sz of [-0.22, 0.14]) {
-            const sp = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.34, 4), this.ironMat)
-            sp.position.set(sx, 0.2, sz)
+            const sp = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.36, 4), this.ironMat)
+            sp.position.set(sx, 0.21, sz)
             g.add(sp)
           }
         }
@@ -645,11 +706,11 @@ export class AntNestMesh {
       }
       case 'crystal': {
         for (const [cx, h, tilt, mat] of [
-          [-0.36, 0.55, 0.25, this.crystalMat],
-          [0.04, 0.72, -0.08, this.crystalCoreMat],
-          [0.38, 0.48, -0.28, this.crystalMat],
+          [-0.42, 0.62, 0.24, this.crystalMat],
+          [-0.04, 0.82, -0.08, this.crystalCoreMat],
+          [0.34, 0.54, -0.26, this.crystalMat],
         ] as [number, number, number, THREE.Material][]) {
-          const cr = new THREE.Mesh(new THREE.ConeGeometry(0.13, h, 5), mat)
+          const cr = new THREE.Mesh(new THREE.ConeGeometry(0.14, h, 5), mat)
           cr.position.set(cx, h * 0.46, backZ + 0.05)
           cr.rotation.z = tilt
           cr.userData.noShadow = true
@@ -658,20 +719,19 @@ export class AntNestMesh {
         break
       }
       case 'core': {
-        // 最深部の巨大なダンジョンコア広間！
-        const altar = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.76, 0.3, 8), this.stoneMat)
-        altar.position.set(0, 0.15, -0.1)
+        const altar = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.84, 0.34, 8), this.stoneMat)
+        altar.position.set(0, 0.17, -0.08)
         g.add(altar)
-        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 0), this.crystalCoreMat)
-        core.position.set(0, 0.96, -0.1)
+        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.52, 0), this.crystalCoreMat)
+        core.position.set(0, 1.06, -0.08)
         core.scale.set(0.84, 1.38, 0.84)
         core.userData.noShadow = true
         g.add(core)
         this.crystals.push(core)
         for (let i = 0; i < 4; i++) {
-          const sat = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), this.crystalMat)
+          const sat = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), this.crystalMat)
           const a = (i / 4) * Math.PI * 2
-          sat.position.set(Math.cos(a) * 0.68, 0.96, -0.1 + Math.sin(a) * 0.3)
+          sat.position.set(Math.cos(a) * 0.76, 1.06, -0.08 + Math.sin(a) * 0.32)
           sat.userData.orbit = a
           sat.userData.noShadow = true
           g.add(sat)
@@ -691,11 +751,11 @@ export class AntNestMesh {
       const c = this.crystals[i]
       if (c.userData.orbit !== undefined) {
         const a = c.userData.orbit + t * 1.4
-        c.position.set(Math.cos(a) * 0.68, 0.96 + Math.sin(t * 2.5 + i) * 0.08, -0.1 + Math.sin(a) * 0.3)
+        c.position.set(Math.cos(a) * 0.76, 1.06 + Math.sin(t * 2.5 + i) * 0.08, -0.08 + Math.sin(a) * 0.32)
         c.rotation.y = -a
       } else {
         c.rotation.y = t * 1.1
-        c.position.y = 0.96 + Math.sin(t * 2.2) * 0.08
+        c.position.y = 1.06 + Math.sin(t * 2.2) * 0.08
       }
     }
     for (const s of this.steams) {
@@ -707,8 +767,9 @@ export class AntNestMesh {
   }
 
   dispose() {
-    this.clearGroup(this.meshGroup)
-    this.clearGroup(this.topGroup)
-    this.clearGroup(this.propsGroup)
+    this.clearGroup(this.frontLeftGroup)
+    this.clearGroup(this.frontRightGroup)
+    this.clearGroup(this.backGroup)
+    this.clearGroup(this.shellGroup)
   }
 }

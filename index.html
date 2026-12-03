@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>DUNGEON NEST — 地下アリの巣ジオラマ</title>
+    <title>DUNGEON NEST — 2層アリの巣ジオラマ</title>
   </head>
   <body>
     <div id="app">
@@ -11,15 +11,20 @@
         <canvas id="canvas"></canvas>
       </div>
       <header id="hud-top">
-        <div class="stat"><span class="k">巣穴</span><strong id="v-chambers">0</strong></div>
+        <div class="stat"><span class="k">表</span><strong id="v-front">0</strong></div>
+        <div class="stat"><span class="k">奥</span><strong id="v-back">0</strong></div>
         <div class="stat"><span class="k">通路</span><strong id="v-tunnels">0</strong></div>
         <div class="stat"><span class="k">SEED</span><strong id="v-seed">2026</strong></div>
       </header>
       <footer id="hud-bot">
-        <div id="log-line">地下のアリの巣がゆっくり掘り広がっています…</div>
-        <div id="ctrl-bar">
-          <button id="btn-all" class="active">全体</button>
+        <div id="log-line">地下 2 層のアリの巣が広がっています…</div>
+        <div id="slice-bar" role="group" aria-label="断面層">
+          <button data-slice="front" class="active">手前層</button>
+          <button data-slice="split">縦割り</button>
+          <button data-slice="back">奥の層</button>
           <button id="btn-zoom">アップ</button>
+        </div>
+        <div id="ctrl-bar">
           <button id="btn-dig" class="accent">＋掘る</button>
           <button id="btn-regen" class="accent">ランダム</button>
           <button id="btn-qual" class="sub">画質:高</button>

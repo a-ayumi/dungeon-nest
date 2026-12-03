@@ -2,19 +2,20 @@ import * as THREE from 'three'
 import { fxU } from './fx'
 import { DioramaLook } from './diorama'
 import { AntNest, CHAMBER_NAME, NEST_H } from './antNest'
-import { AntNestMesh } from './antNestMesh'
+import { AntNestMesh, type SliceMode } from './antNestMesh'
 
 /**
- * 地下アリの巣特化版の World（キャラなし・地上は後で PULSAR から合体）。
- * - 連続 SDF＋Marching Squares によるランダム有機アリの巣を 3D ドット絵ジオラマで描画
- * - 自動で少しずつ新しい枝トンネル＋丸い小部屋が掘り広がる（手動の「＋掘る」「ランダム生成」にも対応）
+ * 地下アリの巣特化版の World（2 層スライス：手前層 / 縦割り / 奥の層）。
  */
 
 export interface WorldSnapshot {
   time: number
   seed: number
+  frontChambers: number
+  backChambers: number
   chambers: number
   tunnels: number
+  sliceMode: SliceMode
   autoDig: boolean
   lastLog: string
   highQuality: boolean
@@ -35,7 +36,7 @@ export class World {
 
   simTime = 0
   autoDig = true
-  lastLog = '地下のアリの巣がゆっくり掘り広がっています…'
+  lastLog = '地下 2 層のアリの巣が広がっています（縦割りで奥の層を覗けます）'
 
   highQuality = true
   camZoom = 1.0
@@ -52,8 +53,7 @@ export class World {
     this.hemi = new THREE.HemisphereLight('#d6e6ff', '#7d5f46', 0.95)
     this.scene.add(this.hemi)
 
-    // 地下断面を正面から立体的に照らす暖色フィルライト
-    this.fillLight = new THREE.DirectionalLight('#ffe6c8', 0.62)
+    this.fillLight = new THREE.DirectionalLight('#ffe6c8', 0.64)
     this.fillLight.castShadow = false
     this.scene.add(this.fillLight)
     this.scene.add(this.fillLight.target)
@@ -70,26 +70,38 @@ export class World {
     this.updateTorchLights(0)
   }
 
-  /** 新しいランダムシードで全く違うアリの巣を生成 */
+  setSliceMode(mode: SliceMode) {
+    this.nestMesh.setSliceMode(mode)
+    this.updateTorchLights(this.simTime)
+    const labels: Record<SliceMode, string> = {
+      front: '手前層を表示中（奥壁のアーチから奥の層へ続いています）',
+      split: '縦割り表示：左＝奥の層 / 右＝手前層',
+      back: '奥の層を表示中（手前層を割って奥の迷宮を覗いています）',
+    }
+    this.lastLog = labels[mode]
+  }
+
   regenerate(seed?: number) {
     const nextSeed = seed ?? ((this.nest.seed * 1103515245 + 12345) >>> 0) % 999999
     this.nest.regenerate(nextSeed)
     this.nestMesh.sync(this.nest)
     this.updateTorchLights(this.simTime)
     this.digTimer = 6.5
-    this.lastLog = `新しいアリの巣を生成（シード #${nextSeed}・${this.nest.chambers.length} 部屋）`
+    this.lastLog = `新しい 2 層アリの巣を生成（#${nextSeed}・表${this.nest.front.chambers.length} / 奥${this.nest.back.chambers.length}部屋）`
   }
 
-  /** アリの巣を 1 枝・1 部屋だけ掘り広げる */
   digOnce(): boolean {
-    const ch = this.nest.expandOne()
+    const targetLayer: 0 | 1 | undefined =
+      this.nestMesh.sliceMode === 'front' ? 0 : this.nestMesh.sliceMode === 'back' ? 1 : undefined
+    const ch = this.nest.expandOne(targetLayer)
     if (!ch) {
-      this.lastLog = 'これ以上掘るスペースがありません（ランダム生成で新しい巣を作れます）'
+      this.lastLog = '両層ともいっぱいです（ランダムで新しい巣を作れます）'
       return false
     }
     this.nestMesh.sync(this.nest)
     this.updateTorchLights(this.simTime)
-    this.lastLog = `新しい枝穴の先に「${CHAMBER_NAME[ch.kind]}」が広がりました！（計 ${this.nest.chambers.length} 部屋）`
+    const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
+    this.lastLog = `${layerLabel}に「${CHAMBER_NAME[ch.kind]}」が広がりました！（計 ${this.nest.totalChambers()} 部屋）`
     return true
   }
 
@@ -123,7 +135,12 @@ export class World {
 
   private updateTorchLights(t: number) {
     const maxLights = this.highQuality ? 6 : 2
-    const spots = [...this.nestMesh.torchSpots]
+    const mode = this.nestMesh.sliceMode
+    const spots = this.nestMesh.torchSpots.filter((s) => {
+      if (mode === 'front') return s.layer === 0
+      if (mode === 'back') return s.layer === 1
+      return s.x < 0 ? s.layer === 1 : s.layer === 0
+    })
     spots.sort((a, b) => {
       const da = (a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.y) ** 2
       const db = (b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.y) ** 2
@@ -165,8 +182,11 @@ export class World {
     return {
       time: Math.round(this.simTime * 10) / 10,
       seed: this.nest.seed,
-      chambers: this.nest.chambers.length,
-      tunnels: this.nest.tunnels.length,
+      frontChambers: this.nest.front.chambers.length,
+      backChambers: this.nest.back.chambers.length,
+      chambers: this.nest.totalChambers(),
+      tunnels: this.nest.totalTunnels(),
+      sliceMode: this.nestMesh.sliceMode,
       autoDig: this.autoDig,
       lastLog: this.lastLog,
       highQuality: this.highQuality,

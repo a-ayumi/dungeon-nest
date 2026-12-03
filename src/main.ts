@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import './style.css'
 import { World } from './world/World'
 import { NEST_H } from './world/antNest'
+import type { SliceMode } from './world/antNestMesh'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
@@ -20,48 +21,53 @@ function onResize() {
 window.addEventListener('resize', onResize)
 onResize()
 
-type ViewMode = 'all' | 'zoom'
-const PRESETS: Record<ViewMode, { azDeg: number; elDeg: number; y: number; zoom: number }> = {
-  all: { azDeg: 8, elDeg: 6, y: -NEST_H * 0.49, zoom: 1.0 },
-  zoom: { azDeg: 10, elDeg: 5, y: -5.4, zoom: 0.54 },
-}
-
-let targetAz = THREE.MathUtils.degToRad(PRESETS.all.azDeg)
-let targetEl = THREE.MathUtils.degToRad(PRESETS.all.elDeg)
-let targetY = PRESETS.all.y
-let targetZoom = PRESETS.all.zoom
+let zoomed = false
+let targetAz = THREE.MathUtils.degToRad(10)
+let targetEl = THREE.MathUtils.degToRad(6)
+let targetY = -NEST_H * 0.49
+let targetZoom = 1.0
 
 world.diorama.setAngles(targetAz, targetEl)
 world.camTarget.set(0, targetY, 0)
 world.camZoom = targetZoom
 
-const btnAll = document.getElementById('btn-all')!
+const sliceBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#slice-bar button[data-slice]'))
 const btnZoom = document.getElementById('btn-zoom')!
 const btnDig = document.getElementById('btn-dig')!
 const btnRegen = document.getElementById('btn-regen')!
 const btnQual = document.getElementById('btn-qual')!
-const elChambers = document.getElementById('v-chambers')!
+const elFront = document.getElementById('v-front')!
+const elBack = document.getElementById('v-back')!
 const elTunnels = document.getElementById('v-tunnels')!
 const elSeed = document.getElementById('v-seed')!
 const elLog = document.getElementById('log-line')!
 
-function applyView(mode: ViewMode, instant = false) {
-  const p = PRESETS[mode]
-  targetAz = THREE.MathUtils.degToRad(p.azDeg)
-  targetEl = THREE.MathUtils.degToRad(p.elDeg)
-  targetY = p.y
-  targetZoom = p.zoom
-  btnAll.classList.toggle('active', mode === 'all')
-  btnZoom.classList.toggle('active', mode === 'zoom')
-  if (instant) {
-    world.diorama.setAngles(targetAz, targetEl)
-    world.camTarget.set(0, targetY, 0)
-    world.camZoom = targetZoom
-  }
+function applySlice(mode: SliceMode) {
+  world.setSliceMode(mode)
+  sliceBtns.forEach((b) => b.classList.toggle('active', b.dataset.slice === mode))
+  // 縦割りモードは少し斜めに振ると「縦に割れた段差と奥行き」が最高にカッコよく見える！
+  if (mode === 'split') targetAz = THREE.MathUtils.degToRad(-20)
+  else targetAz = THREE.MathUtils.degToRad(10)
+  syncHud()
 }
 
-btnAll.addEventListener('click', () => applyView('all'))
-btnZoom.addEventListener('click', () => applyView('zoom'))
+sliceBtns.forEach((btn) => {
+  btn.addEventListener('click', () => applySlice(btn.dataset.slice as SliceMode))
+})
+
+btnZoom.addEventListener('click', () => {
+  zoomed = !zoomed
+  btnZoom.classList.toggle('active', zoomed)
+  btnZoom.textContent = zoomed ? '全体へ' : 'アップ'
+  if (zoomed) {
+    targetZoom = 0.56
+    targetY = -6.0
+  } else {
+    targetZoom = 1.0
+    targetY = -NEST_H * 0.49
+  }
+})
+
 btnDig.addEventListener('click', () => {
   world.digOnce()
   syncHud()
@@ -75,7 +81,7 @@ btnQual.addEventListener('click', () => {
   btnQual.textContent = world.highQuality ? '画質:高' : '画質:低'
 })
 
-// スマホ親指操作：上下スワイプで深さスクロール、左右スワイプで ±34° の 3D 立体首振り、2 本指ピンチでズーム
+// スマホ親指操作：上下スワイプで深さスクロール、左右スワイプで ±36° 立体首振り、2 本指ピンチでズーム
 const pointers = new Map<number, { x: number; y: number }>()
 let lastPinchDist = 0
 
@@ -106,7 +112,7 @@ canvas.addEventListener('pointermove', (e) => {
     return
   }
 
-  targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-34), THREE.MathUtils.degToRad(34))
+  targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-38), THREE.MathUtils.degToRad(38))
   targetY = THREE.MathUtils.clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.5, -1.2)
 })
 
@@ -129,7 +135,8 @@ canvas.addEventListener(
 
 function syncHud() {
   const s = world.snapshot()
-  elChambers.textContent = String(s.chambers)
+  elFront.textContent = String(s.frontChambers)
+  elBack.textContent = String(s.backChambers)
   elTunnels.textContent = String(s.tunnels)
   elSeed.textContent = String(s.seed)
   elLog.textContent = s.lastLog
@@ -139,8 +146,9 @@ function syncHud() {
 const api = {
   world,
   state: () => world.snapshot(),
-  setView: (mode: ViewMode) => {
-    applyView(mode, true)
+  setSlice: (mode: SliceMode) => {
+    applySlice(mode)
+    world.diorama.setAngles(targetAz, targetEl)
     world.render(renderer, 0.016)
   },
   setCamera: (azDeg: number, elDeg: number, zoom = 1.0, y = -NEST_H * 0.49) => {
