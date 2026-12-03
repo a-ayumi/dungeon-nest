@@ -69,8 +69,8 @@ function samplePalette(pal: THREE.Color[], idx: number, out: THREE.Color) {
   return out
 }
 
-const NX = 96
-const NY = 118
+const NX = 120
+const NY = 148
 
 export class AntNestMesh {
   readonly group = new THREE.Group()

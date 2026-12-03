@@ -120,6 +120,30 @@ interface PolyTunnel {
   maxY: number
 }
 
+/** 部屋と通路のメリハリ調整定数（ここだけ直せば全体の比率が変わる） */
+export const NEST_TUNE = {
+  entranceRx: 1.38,
+  entranceRy: 1.18,
+  spineRxMin: 1.55,
+  spineRxSpan: 0.55,
+  spineRyMin: 1.28,
+  spineRySpan: 0.34,
+  coreRx: 2.35,
+  coreRy: 1.92,
+  branchRxMin: 1.25,
+  branchRxSpan: 0.62,
+  branchRyMin: 1.12,
+  branchRySpan: 0.36,
+  /** 通路の半径（以前 0.26〜0.34 → 細く 0.15〜0.20 に絞って部屋との差をくっきり） */
+  tunnelMainR: 0.19,
+  tunnelBranchRMin: 0.16,
+  tunnelBranchRSpan: 0.04,
+  tunnelShortcutR: 0.15,
+  /** トンネルと部屋のつなぎ目の丸み */
+  sminChamber: 0.18,
+  sminTunnel: 0.14,
+} as const
+
 export class AntNest {
   seed: number
   private rand: () => number
@@ -149,39 +173,40 @@ export class AntNest {
   private generateInitial() {
     // 1. 地表直下の「入口の間」＋地表への細い入口縦穴
     const entX = (this.rand() - 0.5) * 1.4
-    const ent = this.addChamber(entX, -1.75, 1.05, 0.92, 'entrance', true)
-    // 地表のアリ塚（y = +0.25）から入口の間へのくねった入口トンネル
-    this.addTunnel(0, ent.id, entX + (this.rand() - 0.5) * 0.6, 0.35, entX, ent.floorY + 0.45, 0.31)
+    const ent = this.addChamber(entX, -2.05, NEST_TUNE.entranceRx, NEST_TUNE.entranceRy, 'entrance', true)
+    // 地表のアリ塚（y = +0.25）から入口の間へのくねった細い入口トンネル
+    this.addTunnel(0, ent.id, entX + (this.rand() - 0.5) * 0.5, 0.35, entX, ent.floorY + 0.45, NEST_TUNE.tunnelMainR)
 
-    // 2. 主幹トンネルを斜めジグザグに深層（B4〜B5 相当）まで伸ばしながら要所に部屋を配置
+    // 2. 主幹トンネルを斜めジグザグに深層まで伸ばしながら、ゆったり大きな部屋を配置
     let cur = ent
     let side = this.rand() < 0.5 ? -1 : 1
-    const spineDepths = [-3.9, -6.4, -9.2, -12.3]
+    const spineDepths = [-4.4, -7.2, -10.1, -13.1]
     const spineKinds: ChamberKind[] = ['inn', 'mushroom', 'treasury', 'core']
 
     for (let i = 0; i < spineDepths.length; i++) {
-      const targetY = spineDepths[i] + (this.rand() - 0.5) * 0.75
-      const stepX = side * (1.8 + this.rand() * 2.1)
+      const targetY = spineDepths[i] + (this.rand() - 0.5) * 0.65
+      const stepX = side * (2.3 + this.rand() * 2.2)
       let nx = cur.x + stepX
-      if (nx < -NEST_W / 2 + 2.2) {
-        nx = -NEST_W / 2 + 2.2 + this.rand() * 1.2
+      const isCore = spineKinds[i] === 'core'
+      const rx = isCore ? NEST_TUNE.coreRx : NEST_TUNE.spineRxMin + this.rand() * NEST_TUNE.spineRxSpan
+      const ry = isCore ? NEST_TUNE.coreRy : NEST_TUNE.spineRyMin + this.rand() * NEST_TUNE.spineRySpan
+      const margin = rx + 0.6
+      if (nx < -NEST_W / 2 + margin) {
+        nx = -NEST_W / 2 + margin + this.rand() * 0.9
         side = 1
-      } else if (nx > NEST_W / 2 - 2.2) {
-        nx = NEST_W / 2 - 2.2 - this.rand() * 1.2
+      } else if (nx > NEST_W / 2 - margin) {
+        nx = NEST_W / 2 - margin - this.rand() * 0.9
         side = -1
       } else {
         side = -side
       }
-      const isCore = spineKinds[i] === 'core'
-      const rx = isCore ? 1.85 : 1.15 + this.rand() * 0.45
-      const ry = isCore ? 1.55 : 0.95 + this.rand() * 0.28
       const next = this.addChamber(nx, targetY, rx, ry, spineKinds[i], true)
-      this.addTunnel(cur.id, next.id, cur.x, cur.floorY + 0.35, next.x, next.floorY + 0.35, 0.31)
+      this.addTunnel(cur.id, next.id, cur.x, cur.floorY + 0.32, next.x, next.floorY + 0.32, NEST_TUNE.tunnelMainR)
       cur = next
     }
 
-    // 3. 最初の枝分かれ部屋を 5 つ追加して、最初から「おお、アリの巣だ！」となる形にする
-    for (let i = 0; i < 5; i++) {
+    // 3. 最初の枝分かれ部屋を 4 つ追加
+    for (let i = 0; i < 4; i++) {
       this.expandOne()
     }
     this.version++
@@ -257,26 +282,26 @@ export class AntNest {
 
     let best: { parent: Chamber; x: number; floorY: number; rx: number; ry: number; score: number } | null = null
 
-    for (let tries = 0; tries < 180; tries++) {
+    for (let tries = 0; tries < 220; tries++) {
       const parent = this.chambers[Math.floor(this.rand() * this.chambers.length)]
       // 斜め横〜斜め下へランダムな角度・距離で枝を伸ばす（たまに斜め上へも）
       const angle = (this.rand() < 0.5 ? 0 : Math.PI) + (this.rand() - 0.45) * 1.6
-      const dist = 1.9 + this.rand() * 2.5
+      const dist = 2.5 + this.rand() * 2.8
       const nx = parent.x + Math.cos(angle) * dist
       const ny = parent.floorY + Math.sin(angle) * (dist * 0.72) + (this.rand() - 0.5) * 0.8
-      const rx = 0.82 + this.rand() * 0.54
-      const ry = 0.78 + this.rand() * 0.34
+      const rx = NEST_TUNE.branchRxMin + this.rand() * NEST_TUNE.branchRxSpan
+      const ry = NEST_TUNE.branchRyMin + this.rand() * NEST_TUNE.branchRySpan
 
       // 外枠に近すぎないか
-      if (nx - rx < -NEST_W / 2 + 0.55 || nx + rx > NEST_W / 2 - 0.55) continue
-      if (ny + ry > -0.95 || ny < -NEST_H + 0.7) continue
+      if (nx - rx < -NEST_W / 2 + 0.45 || nx + rx > NEST_W / 2 - 0.45) continue
+      if (ny + ry > -0.85 || ny < -NEST_H + 0.65) continue
 
-      // 他の部屋と重ならないか（土壁の厚みを最低 0.4 マス確保）
+      // 他の部屋と重ならないか（土壁の厚みを最低 0.36 マス確保）
       let tooClose = false
       let minDist = Infinity
       for (const other of this.chambers) {
-        const dx = (nx - other.x) / (rx + other.rx + 0.4)
-        const dy = (ny + ry * 0.45 - (other.floorY + other.ry * 0.45)) / (ry + other.ry + 0.36)
+        const dx = (nx - other.x) / (rx + other.rx + 0.36)
+        const dy = (ny + ry * 0.45 - (other.floorY + other.ry * 0.45)) / (ry + other.ry + 0.34)
         const d = Math.hypot(dx, dy)
         if (d < 1.0) {
           tooClose = true
@@ -298,12 +323,13 @@ export class AntNest {
     const kind = this.pickKindByDepth(best.floorY)
     const torch = this.rand() < 0.65
     const ch = this.addChamber(best.x, best.floorY, best.rx, best.ry, kind, torch)
-    this.addTunnel(best.parent.id, ch.id, best.parent.x, best.parent.floorY + 0.35, ch.x, ch.floorY + 0.35, 0.28 + this.rand() * 0.06)
+    const tr = NEST_TUNE.tunnelBranchRMin + this.rand() * NEST_TUNE.tunnelBranchRSpan
+    this.addTunnel(best.parent.id, ch.id, best.parent.x, best.parent.floorY + 0.32, ch.x, ch.floorY + 0.32, tr)
 
     // ときどき近くの別ブランチにも細い抜け道トンネルを繋いで「アリの巣ネットワーク感」を出す
-    if (this.rand() < 0.32) {
+    if (this.rand() < 0.34) {
       let nearest: Chamber | null = null
-      let bestD = 4.2
+      let bestD = 4.8
       for (const o of this.chambers) {
         if (o.id === ch.id || o.id === best.parent.id) continue
         const d = Math.hypot(o.x - ch.x, o.floorY - ch.floorY)
@@ -313,7 +339,7 @@ export class AntNest {
         }
       }
       if (nearest) {
-        this.addTunnel(ch.id, nearest.id, ch.x, ch.floorY + 0.35, nearest.x, nearest.floorY + 0.35, 0.26)
+        this.addTunnel(ch.id, nearest.id, ch.x, ch.floorY + 0.32, nearest.x, nearest.floorY + 0.32, NEST_TUNE.tunnelShortcutR)
       }
     }
 
@@ -337,27 +363,23 @@ export class AntNest {
   /**
    * 連続 SDF：負 = 掘られた空間（穴）、0 = 穴の輪郭、正 = 土壁
    * - 小部屋は「床は平ら・天井はまるい楕円アーチ」
-   * - トンネルと小部屋を smin で滑らかにつなぐ
-   * - わずかな有機ノイズで手掘り感のある凸凹を足す
+   * - 細いトンネルと大きな小部屋を控えめな smin で滑らかにつなぐ
    */
   sampleField(x: number, y: number): number {
     let d = 999
 
     // 1. 小部屋（平らな床＋丸いドーム天井）
     for (const c of this.chambers) {
-      // バウンディングで高速スキップ
       if (Math.abs(x - c.x) > c.rx + 1.0) continue
       if (y < c.floorY - 1.0 || y > c.floorY + c.ry + 1.0) continue
 
       const dx = (x - c.x) / c.rx
-      // 下側（床）は平らに近く、上側（天井）は丸い楕円アーチに
       const midY = c.floorY + c.ry * 0.22
       const dy = y >= midY ? (y - midY) / (c.ry * 0.78) : (y - midY) / (c.ry * 0.32)
       let cd = (Math.hypot(dx, dy) - 1.0) * Math.min(c.rx, c.ry * 0.72)
-      // 床面を水平にフラットに切る（家具が綺麗に置ける＋本物のアリの巣の平らな床！）
       const floorCut = c.floorY - y
       cd = Math.max(cd, floorCut)
-      d = smin(d, cd, 0.24)
+      d = smin(d, cd, NEST_TUNE.sminChamber)
     }
 
     // 2. くねくね曲がる細いトンネル
@@ -368,11 +390,11 @@ export class AntNest {
         const segD = distSeg(x, y, pt.pts[i][0], pt.pts[i][1], pt.pts[i + 1][0], pt.pts[i + 1][1]) - pt.r
         if (segD < td) td = segD
       }
-      d = smin(d, td, 0.26)
+      d = smin(d, td, NEST_TUNE.sminTunnel)
     }
 
-    // 3. 手掘りの土っぽい微細なゆらぎ（ただし床付近の真っ直ぐさは保つ）
-    const n = (noise2(x * 1.7 + 3.1, y * 1.7 - 2.4) - 0.5) * 0.14 + (noise2(x * 3.9, y * 3.9) - 0.5) * 0.06
+    // 3. 手掘りの土っぽい微細なゆらぎ（細いトンネルが途切れないよう控えめに）
+    const n = (noise2(x * 1.8 + 3.1, y * 1.8 - 2.4) - 0.5) * 0.085 + (noise2(x * 4.1, y * 4.1) - 0.5) * 0.035
     return d + n
   }
 }
