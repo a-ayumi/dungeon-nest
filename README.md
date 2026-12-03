@@ -1,8 +1,8 @@
-# antsdaso（DUNGEON NEST）
+# DUNGEON NEST（アリの巣迷宮経営ジオラマ）
 
 地上は PULSAR そのままの「あたたかい森と勝手に育つ城」、その真下にアリの巣のように自動で掘り広がる地下迷宮を経営する、**スマホ縦画面基本の放置型 3D ドット絵ダンジョン経営ゲーム**です。
 
-- **あそぶ（GitHub Pages）**：https://a-ayumi.github.io/antsdaso/
+- **あそぶ（GitHub Pages）**：https://a-ayumi.github.io/dungeon-nest/
 - **設計・計画**：[`docs/PLAN.md`](docs/PLAN.md) / [`AGENTS.md`](AGENTS.md)
 
 ## あそび方（スマホ片手プレイ対応）
