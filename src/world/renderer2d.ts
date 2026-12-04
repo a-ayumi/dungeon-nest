@@ -9,24 +9,29 @@ import {
 import type { RaiderSystem } from './raiders'
 import {
   drawPixelSprite,
+  getDecorSprites,
   getRaiderSprites,
   getResidentSprites,
 } from './sprites2d'
 
 /**
- * 2D ピクセルアート・アリの巣ダンジョンレンダラー（完全 2D・Three.js 不使用）。
+ * 2D ピクセルアート・クラフト版レンダラー（ベストプラクティス全面適用）。
  *
- * - 1 ワールド単位 = 20px（260×356 px の高密度ドット絵バッファ）に描画し、整数・ニアレストネイバーで鮮明表示
- * - 地層（6 層＋4×4 ベイヤーディザ＋小石・鉱脈・穴ふち AO リム・木の根・鍾乳石・石畳・苔・石門）をバージョンごとにプリベイク
- * - 毎フレーム：部屋ごとのドット絵ギミック・極小番人・4 種のドット絵侵入者・火花・エネルギー玉・加算ピクセルライティングを重ね描き
+ * 取り入れた 2D ピクセルアート設計原則：
+ * 1. Hue-Shifted 5 階調ランプ（ハイライトは暖色寄り、影は寒色・紫/藍寄り）
+ * 2. フラット面＋境界だけの狭いディザ帯（全面ノイズを排し、塊＝クラスターで岩肌を描く）
+ * 3. SDF 法線による断面ベベル（床のフチは明るいハイライトリップ、天井のフチは深い影）
+ * 4. 岩盤ひび割れ・化石（アンモナイト/頭骨）・鉱脈・蜘蛛の巣・吊り鎖・ツタ・水滴の細かい書き込み
+ * 5. ぼやけない 3 段階クオンタイズ（段付き）ピクセルライティング
+ * 6. 遠景山脈＋中景の丘（稼ぎで育つ城）＋前景のドット絵木・看板・松明の 3 層地表パノラマ
  */
 
 export type LayerView = 'front' | 'back'
 
 export const PPU = 20
-export const SURFACE_PX = 38
+export const SURFACE_PX = 54
 export const WORLD_PX_W = Math.round(NEST_W * PPU) // 260
-export const WORLD_PX_H = SURFACE_PX + Math.round(NEST_H * PPU) // 358
+export const WORLD_PX_H = SURFACE_PX + Math.round(NEST_H * PPU) // 374
 
 const BAYER4 = [
   [0, 8, 2, 10],
@@ -35,22 +40,66 @@ const BAYER4 = [
   [15, 7, 13, 5],
 ]
 
-const STRATA_EARTH: [number, number, number][] = [
-  [156, 108, 70], // 浅層赤土
-  [136, 89, 58],  // 粘土層
-  [115, 76, 56],  // 濃茶土
-  [92, 72, 66],   // 砂岩層
-  [72, 77, 98],   // 蒼岩層
-  [52, 50, 74],   // 深層玄武岩
+type RGB = [number, number, number]
+/** Hue-Shifted 5 階調ランプ [0:ハイライト(暖), 1:明, 2:中, 3:暗, 4:最暗影(寒)] */
+const STRATA_RAMPS: [RGB, RGB, RGB, RGB, RGB][] = [
+  // 0: 浅層赤土（黄土ハイライト → 紫茶影）
+  [
+    [198, 150, 96],
+    [168, 118, 76],
+    [142, 95, 64],
+    [110, 72, 54],
+    [76, 48, 44],
+  ],
+  // 1: 粘土層
+  [
+    [176, 128, 84],
+    [148, 98, 66],
+    [124, 80, 56],
+    [94, 60, 48],
+    [64, 41, 40],
+  ],
+  // 2: 濃茶頁岩層
+  [
+    [152, 110, 82],
+    [124, 85, 65],
+    [102, 68, 56],
+    [78, 52, 49],
+    [54, 36, 42],
+  ],
+  // 3: 砂岩・紫岩層
+  [
+    [134, 112, 102],
+    [108, 86, 82],
+    [88, 70, 72],
+    [66, 53, 60],
+    [46, 38, 49],
+  ],
+  // 4: 蒼岩層（水色ハイライト → 深藍影）
+  [
+    [112, 124, 148],
+    [88, 96, 120],
+    [70, 76, 100],
+    [52, 56, 78],
+    [36, 38, 58],
+  ],
+  // 5: 深層玄武岩（紫青ハイライト → 漆黒藍影）
+  [
+    [92, 90, 124],
+    [70, 68, 98],
+    [54, 52, 78],
+    [40, 38, 60],
+    [28, 25, 44],
+  ],
 ]
 
-const STRATA_BACK: [number, number, number][] = [
-  [64, 42, 28],
-  [54, 35, 25],
-  [46, 31, 26],
-  [39, 32, 34],
-  [31, 35, 48],
-  [24, 23, 38],
+const CAVE_BACK_RAMP: [RGB, RGB, RGB][] = [
+  [[74, 50, 36], [56, 38, 30], [38, 26, 26]],
+  [[64, 44, 34], [48, 33, 28], [34, 23, 24]],
+  [[56, 40, 36], [42, 30, 30], [30, 21, 24]],
+  [[48, 40, 46], [36, 30, 38], [26, 22, 30]],
+  [[40, 44, 60], [30, 33, 48], [22, 23, 36]],
+  [[34, 32, 50], [25, 23, 40], [18, 16, 30]],
 ]
 
 function hash2(x: number, y: number): number {
@@ -60,11 +109,41 @@ function hash2(x: number, y: number): number {
 
 function strataAt(wx: number, wy: number): number {
   const wave =
-    Math.sin(wx * 0.42 + 0.7) * 0.42 +
+    Math.sin(wx * 0.42 + 0.7) * 0.4 +
     Math.sin(wx * 0.95 - 1.2) * 0.16 +
-    (noise2(wx * 0.5, wy * 0.5) - 0.5) * 0.55
+    (noise2(wx * 0.5, wy * 0.5) - 0.5) * 0.5
   const depth = Math.max(0, -(wy + wave))
   return Math.min(5.99, (depth / NEST_H) * 6.0)
+}
+
+/** 岩の塊（ボロノイ風セルクラスター）を計算：全面ノイズではなく手描き風の岩板を作る */
+function rockCluster(px: number, py: number, cell = 7): { id: number; edge: number; topLit: boolean } {
+  const gx = Math.floor(px / cell)
+  const gy = Math.floor(py / cell)
+  let bestD = 999
+  let secondD = 999
+  let bestId = 0
+  let bestDy = 0
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = gx + ox
+      const cy = gy + oy
+      const jx = (cx + 0.2 + hash2(cx * 1.3, cy * 2.1) * 0.6) * cell
+      const jy = (cy + 0.2 + hash2(cx * 2.7, cy * 1.7) * 0.6) * cell
+      const dx = px - jx
+      const dy = py - jy
+      const d = Math.hypot(dx, dy)
+      if (d < bestD) {
+        secondD = bestD
+        bestD = d
+        bestId = hash2(cx * 5.1, cy * 3.7)
+        bestDy = dy
+      } else if (d < secondD) {
+        secondD = d
+      }
+    }
+  }
+  return { id: bestId, edge: secondD - bestD, topLit: bestDy < -0.8 }
 }
 
 export class Renderer2D {
@@ -76,7 +155,6 @@ export class Renderer2D {
   layerView: LayerView = 'front'
   corePulse = 0
 
-  /** 最新の描画変換パラメータ（3D ではなく 2D ワールド→画面座標投影に使用） */
   private lastScale = 1
   private lastOffX = 0
   private lastOffY = 0
@@ -125,212 +203,358 @@ export class Renderer2D {
     this.lastVersion = nest.version
   }
 
-  /** SDF から緻密な 2D ピクセル断面図（地層ディザ・洞窟陰影・木の根・鍾乳石・石畳・石門）をプリベイク */
+  /** ベストプラクティス全面適用：Hue-Shift 5 階調・岩クラスター・法線ベベル・化石・ひび割れ・建築背景をプリベイク */
   private bakeLayer(nest: AntNest, layer: AntLayer, canvas: HTMLCanvasElement, isBack: boolean) {
     const ctx = canvas.getContext('2d')!
     ctx.imageSmoothingEnabled = false
     const img = ctx.createImageData(WORLD_PX_W, WORLD_PX_H)
     const data = img.data
 
-    // 1. 空＋地表＋6 地層ディザ＋洞窟内部（SDF 評価）
+    // 事前サンプリング用 SDF バッファ（法線ベベル計算を高速化）
+    const sdf = new Float32Array(WORLD_PX_W * WORLD_PX_H)
+    for (let py = SURFACE_PX - 4; py < WORLD_PX_H; py++) {
+      const wy = (SURFACE_PX - py) / PPU
+      for (let px = 0; px < WORLD_PX_W; px++) {
+        const wx = px / PPU - NEST_W / 2
+        sdf[py * WORLD_PX_W + px] = layer.sampleField(wx, wy)
+      }
+    }
+
+    // 1. 空（フラット帯＋境界ディザ）・遠景山脈・中景丘・草皮・Hue-Shifted 地層＋岩クラスター＋法線ベベル
+    const SKY_BANDS: RGB[] = [
+      [56, 86, 134],
+      [74, 112, 158],
+      [104, 146, 184],
+      [148, 184, 206],
+    ]
     for (let py = 0; py < WORLD_PX_H; py++) {
       const wy = (SURFACE_PX - py) / PPU
       for (let px = 0; px < WORLD_PX_W; px++) {
         const wx = px / PPU - NEST_W / 2
         const idx = (py * WORLD_PX_W + px) * 4
+        const bayer = BAYER4[py & 3][px & 3] / 16
 
-        // 地表より上（空グラデーション）
-        const grassTopY = SURFACE_PX - 2 + Math.round(Math.sin(wx * 0.7) * 1.4)
+        const grassTopY = SURFACE_PX - 2 + Math.round(Math.sin(wx * 0.65) * 1.4)
+
+        // 地表より上（空＋遠景山脈＋中景の丘）
         if (py < grassTopY) {
-          const skyT = py / SURFACE_PX
-          const r = Math.round(78 + skyT * 58)
-          const g = Math.round(118 + skyT * 62)
-          const b = Math.round(162 + skyT * 36)
-          data[idx] = r
-          data[idx + 1] = g
-          data[idx + 2] = b
-          data[idx + 3] = 255
+          // 遠景山脈シルエット
+          const mtnH = 15 + Math.sin(px * 0.045 + 0.6) * 7 + Math.sin(px * 0.11) * 4
+          const hillH = 8 + Math.sin(px * 0.06 - 1.2) * 3.5
+          if (py >= grassTopY - hillH) {
+            const top = py < grassTopY - hillH + 2
+            data[idx] = top ? 92 : 66
+            data[idx + 1] = top ? 142 : 108
+            data[idx + 2] = top ? 82 : 74
+            data[idx + 3] = 255
+          } else if (py >= grassTopY - mtnH) {
+            const snow = py < grassTopY - mtnH + 2 && mtnH > 20
+            data[idx] = snow ? 196 : 86
+            data[idx + 1] = snow ? 212 : 106
+            data[idx + 2] = snow ? 228 : 142
+            data[idx + 3] = 255
+          } else {
+            // 4 段フラット空＋境界だけの狭いディザ帯
+            const t = (py / Math.max(1, grassTopY)) * (SKY_BANDS.length - 1)
+            const b0 = Math.min(SKY_BANDS.length - 1, Math.floor(t))
+            const b1 = Math.min(SKY_BANDS.length - 1, b0 + 1)
+            const frac = t - b0
+            const pick = frac > 0.72 && (frac - 0.72) / 0.28 > bayer ? b1 : b0
+            data[idx] = SKY_BANDS[pick][0]
+            data[idx + 1] = SKY_BANDS[pick][1]
+            data[idx + 2] = SKY_BANDS[pick][2]
+            data[idx + 3] = 255
+          }
           continue
         }
 
-        // 表面の草皮（4px 厚）
-        if (py < grassTopY + 4) {
-          const edge = py === grassTopY
-          const h = hash2(px, py)
-          data[idx] = edge ? 116 : h > 0.5 ? 82 : 68
-          data[idx + 1] = edge ? 174 : h > 0.5 ? 136 : 114
-          data[idx + 2] = edge ? 74 : h > 0.5 ? 56 : 46
-          data[idx + 3] = 255
-          continue
+        // 表面の草皮（5px 厚・上端ハイライト＋下端垂れ影）
+        if (py < grassTopY + 5) {
+          const dy = py - grassTopY
+          const hang = hash2(px >> 1, 1.7) > 0.55 ? 5 : 3
+          if (dy < hang) {
+            const col: RGB =
+              dy === 0
+                ? [144, 202, 86] // 暖色黄緑ハイライト
+                : dy === 1
+                  ? [102, 166, 68]
+                  : dy === 2
+                    ? [74, 132, 56]
+                    : [50, 94, 48] // 寒色深緑影
+            data[idx] = col[0]
+            data[idx + 1] = col[1]
+            data[idx + 2] = col[2]
+            data[idx + 3] = 255
+            continue
+          }
         }
 
-        const d = layer.sampleField(wx, wy)
+        const d = sdf[py * WORLD_PX_W + px]
         const sIdx = strataAt(wx, wy)
         const s0 = Math.min(5, Math.floor(sIdx))
         const s1 = Math.min(5, s0 + 1)
         const frac = sIdx - s0
-        const bayer = BAYER4[py & 3][px & 3] / 16
-        const si = frac > bayer ? s1 : s0
-        const gNoise = hash2(px * 0.9 + (isBack ? 77 : 0), py * 0.9)
+        // ベストプラクティス：地層境界の細い帯（frac > 0.78）だけディザし、それ以外はフラットな面を保つ！
+        const si = frac > 0.78 && (frac - 0.78) / 0.22 > bayer ? s1 : s0
 
         if (d >= 0) {
-          // 固体土壌
-          const base = STRATA_EARTH[si]
-          let mul = isBack ? 0.84 : 1.0
-          // 土粒・石粒テクスチャ
-          if (gNoise > 0.84) mul *= 1.1
-          else if (gNoise < 0.16) mul *= 0.86
-
-          // 穴のふちに沿った濃い土リム＋くっきり 1px 輪郭
-          if (d < 0.055) {
-            data[idx] = 24
-            data[idx + 1] = 17
-            data[idx + 2] = 21
+          const ramp = STRATA_RAMPS[si]
+          // 1px くっきり暗色アウトライン（穴の縁）
+          if (d < 0.052) {
+            data[idx] = 22
+            data[idx + 1] = 16
+            data[idx + 2] = 22
             data[idx + 3] = 255
             continue
-          } else if (d < 0.18) {
-            mul *= 0.62 + (d / 0.18) * 0.32
           }
 
-          // 外枠シャドウ
+          let tone = 2 // 基本は中調子
+          // SDF 法線で断面ベベル（床リップ＝ハイライト、天井＝深い影）
+          if (d < 0.24) {
+            const pxL = Math.max(0, px - 1)
+            const pxR = Math.min(WORLD_PX_W - 1, px + 1)
+            const pyU = Math.max(SURFACE_PX - 4, py - 1)
+            const pyD = Math.min(WORLD_PX_H - 1, py + 1)
+            const gx = sdf[py * WORLD_PX_W + pxR] - sdf[py * WORLD_PX_W + pxL]
+            const gy = sdf[pyD * WORLD_PX_W + px] - sdf[pyU * WORLD_PX_W + px]
+            const len = Math.hypot(gx, gy) || 1
+            const ny = gy / len // > 0 なら上側に空気（床リップ！）、< 0 なら下側に空気（天井！）
+            if (ny > 0.35) {
+              // 床リップ：暖色ハイライトで立体感くっきり！
+              tone = d < 0.13 ? 0 : 1
+            } else if (ny < -0.3) {
+              // 天井の張り出し：深い寒色影
+              tone = d < 0.14 ? 4 : 3
+            } else {
+              tone = d < 0.13 ? 3 : 2
+            }
+          } else {
+            // 岩盤クラスター（手描き風の岩塊ファセット＋ひび割れ目地）
+            const cl = rockCluster(px + (isBack ? 19 : 0), py, si >= 3 ? 8 : 7)
+            if (cl.edge < 0.85) {
+              tone = 3 // 岩塊どうしの暗い割れ目
+            } else if (cl.topLit && cl.id > 0.52) {
+              tone = 1 // 岩塊の左上ハイライト面
+            } else if (cl.id < 0.26) {
+              tone = 3 // 濃い岩塊
+            } else {
+              tone = 2
+            }
+          }
+
+          // 外枠ビネット
           if (px < 3 || px >= WORLD_PX_W - 3 || py >= WORLD_PX_H - 3) {
-            mul *= 0.62
+            tone = Math.min(4, tone + 1)
+          }
+          if (isBack && tone < 4 && hash2(px, py) > 0.72) {
+            tone = Math.min(4, tone + 1)
           }
 
-          data[idx] = Math.min(255, Math.round(base[0] * mul))
-          data[idx + 1] = Math.min(255, Math.round(base[1] * mul))
-          data[idx + 2] = Math.min(255, Math.round(base[2] * mul))
+          const c = ramp[tone]
+          data[idx] = c[0]
+          data[idx + 1] = c[1]
+          data[idx + 2] = c[2]
           data[idx + 3] = 255
         } else {
-          // くり抜かれた洞窟・通路内部（奥壁）
-          const base = STRATA_BACK[si]
-          let mul = isBack ? 0.9 : 1.0
-          // 壁際 AO（縁ほど暗い）
-          const ao = Math.min(1, -d / 0.34)
-          mul *= 0.56 + ao * 0.44
-          // 岩肌の微細な凹凸
-          if (gNoise > 0.82) mul *= 1.12
-          else if (gNoise < 0.18) mul *= 0.88
-          // ブロック石積みっぽい微かな横目地（深層＆部屋の中央）
-          if (py % 6 === 0 && (px + ((py / 6) | 0) * 5) % 10 < 8 && ao > 0.6) {
-            mul *= 0.88
+          // くり抜かれた洞窟・通路内部（3 階調の奥壁＋壁際 AO＋石積み目地）
+          const backRamp = CAVE_BACK_RAMP[si]
+          const ao = Math.min(1, -d / 0.36)
+          let bTone = ao < 0.38 ? 2 : ao < 0.78 ? 1 : 0
+          // 石積み・岩壁の目地パターン
+          const brickY = py % 6
+          const brickX = (px + ((py / 6) | 0) * 5) % 10
+          if (ao > 0.45 && (brickY === 0 || brickX === 0)) {
+            bTone = Math.min(2, bTone + 1)
+          } else if (ao > 0.65 && brickY === 1 && brickX > 1 && brickX < 5 && hash2(px >> 2, py >> 2) > 0.68) {
+            bTone = 0
           }
-
-          data[idx] = Math.min(255, Math.round(base[0] * mul))
-          data[idx + 1] = Math.min(255, Math.round(base[1] * mul))
-          data[idx + 2] = Math.min(255, Math.round(base[2] * mul))
+          const c = backRamp[bTone]
+          data[idx] = c[0]
+          data[idx + 1] = c[1]
+          data[idx + 2] = c[2]
           data[idx + 3] = 255
         }
       }
     }
     ctx.putImageData(img, 0, 0)
 
-    // 2. 地表の装飾（小さな木・茂み・草むら・花・アリ塚入口）
-    this.drawSurfaceDecor(ctx, nest, isBack)
+    // 2. 地表の 3 層パノラマ（雲・ドット絵オーク/松の木・草花・看板・アリ塚石門）
+    this.drawSurfaceStatic(ctx, nest, isBack)
 
-    // 3. 垂れ下がる木の根っこ（浅層）
-    const rootXs = [-5.3, -3.4, -1.7, 1.8, 3.6, 5.2]
-    for (let i = 0; i < rootXs.length; i++) {
-      let rx = Math.round(this.wxToPx(rootXs[i]))
-      let ry = SURFACE_PX + 1
-      const len = 24 + Math.round(hash2(i, 9.1) * 30)
-      for (let s = 0; s < len; s++) {
-        if (s % 4 === 0) rx += hash2(i, s) > 0.5 ? 1 : -1
-        ctx.fillStyle = s < len * 0.45 ? '#5c3b22' : '#422816'
-        ctx.fillRect(rx, ry + s, s < len * 0.5 ? 2 : 1, 1)
-        if (s === 12 || s === 22) {
-          const dir = s === 12 ? 1 : -1
-          for (let b = 0; b < 7; b++) {
-            ctx.fillRect(rx + dir * b, ry + s + Math.floor(b * 0.6), 1, 1)
-          }
-        }
-      }
-    }
+    // 3. 岩盤を走るひび割れ（フィッシャー）＆垂れ下がる木の根ネットワーク
+    this.drawRootsAndCracks(ctx, layer, isBack)
 
-    // 4. 土中の小石・深層の輝く鉱石クラスター
-    for (let i = 0; i < 42; i++) {
-      const h1 = hash2(i * 3.1 + (isBack ? 20 : 0), 4.7)
-      const h2 = hash2(i * 5.7, 8.3 + (isBack ? 11 : 0))
-      const wx = (h1 - 0.5) * (NEST_W - 1.1)
-      const wy = -1.2 - h2 * (NEST_H - 2.0)
-      if (layer.sampleField(wx, wy) < 0.34) continue
-      const px = Math.round(this.wxToPx(wx))
-      const py = Math.round(this.wyToPy(wy))
-      if (wy > -9.2) {
-        // 小石
-        ctx.fillStyle = '#3a2e2a'
-        ctx.fillRect(px - 2, py - 1, 5, 3)
-        ctx.fillStyle = '#8b8276'
-        ctx.fillRect(px - 1, py - 1, 3, 2)
-        ctx.fillStyle = '#b4aa9a'
-        ctx.fillRect(px - 1, py - 1, 1, 1)
-      } else {
-        // 鉱石（シアン／ゴールド）
-        const cyan = i % 2 === 0
-        ctx.fillStyle = '#181420'
-        ctx.fillRect(px - 2, py - 2, 5, 5)
-        ctx.fillStyle = cyan ? '#48b8d4' : '#c89228'
-        ctx.fillRect(px - 1, py - 1, 3, 3)
-        ctx.fillStyle = cyan ? '#a4f8ff' : '#ffe878'
-        ctx.fillRect(px - 1, py - 1, 1, 2)
-      }
-    }
+    // 4. 土中の小石・化石スタンプ（アンモナイト・古代頭骨）・枝分かれ鉱脈クラスター
+    this.drawSubsurfaceDetails(ctx, layer, isBack)
 
-    // 5. 各部屋の静的ディテール（石畳・天井鍾乳石・壁苔・石門ポータル）
+    // 5. 各部屋の静的建築・自然ディテール（石畳・アーチ柱・鍾乳石・苔・ツタ・蜘蛛の巣・吊り鎖・石門）
     for (const ch of layer.chambers) {
       this.drawChamberStatic(ctx, ch)
     }
   }
 
-  private drawSurfaceDecor(ctx: CanvasRenderingContext2D, nest: AntNest, isBack: boolean) {
-    // 雲
-    ctx.fillStyle = 'rgba(232, 244, 255, 0.55)'
-    ctx.fillRect(24, 7, 26, 4)
-    ctx.fillRect(30, 5, 14, 2)
-    ctx.fillRect(194, 10, 32, 4)
-    ctx.fillRect(202, 8, 16, 2)
+  private drawSurfaceStatic(ctx: CanvasRenderingContext2D, nest: AntNest, isBack: boolean) {
+    const decor = getDecorSprites()
 
-    // 背景の小さなドット絵の木（左右に 3 本）
-    const trees = [22, 66, 224]
-    for (let i = 0; i < trees.length; i++) {
-      const tx = trees[i]
-      const ty = SURFACE_PX - 2
-      ctx.fillStyle = '#4e311c'
-      ctx.fillRect(tx - 1, ty - 10, 3, 10)
-      ctx.fillStyle = '#2d5c2a'
-      ctx.fillRect(tx - 7, ty - 18, 15, 9)
-      ctx.fillStyle = '#48883a'
-      ctx.fillRect(tx - 6, ty - 22, 13, 8)
-      ctx.fillStyle = '#6cb448'
-      ctx.fillRect(tx - 4, ty - 24, 9, 5)
+    // 層になったドット絵の雲（白＋下影水色）
+    const drawCloud = (x: number, y: number, w: number) => {
+      ctx.fillStyle = '#e8f4ff'
+      ctx.fillRect(x, y, w, 3)
+      ctx.fillRect(x + 4, y - 2, w - 8, 2)
+      ctx.fillStyle = '#b4d0e6'
+      ctx.fillRect(x + 1, y + 3, w - 2, 1)
+    }
+    drawCloud(18, 10, 26)
+    drawCloud(112, 7, 20)
+    drawCloud(196, 12, 30)
+
+    // 緻密な手打ちドット絵の木（オーク＋松）
+    const ent = nest.front.chambers[0]
+    const entPx = ent ? Math.round(this.wxToPx(ent.x)) : 130
+    const trees: { x: number; kind: 'oak' | 'pine' }[] = [
+      { x: 18, kind: 'pine' },
+      { x: 38, kind: 'oak' },
+      { x: 74, kind: 'pine' },
+      { x: 214, kind: 'oak' },
+      { x: 242, kind: 'pine' },
+    ]
+    for (const tr of trees) {
+      if (Math.abs(tr.x - entPx) < 22) continue
+      const sp = decor[tr.kind]
+      const gy = SURFACE_PX - 2 + Math.round(Math.sin((tr.x / PPU - NEST_W / 2) * 0.65) * 1.4)
+      ctx.drawImage(sp, tr.x - (sp.width >> 1), gy - sp.height + 1)
     }
 
-    // 草の房＋小さな花
-    for (let x = 4; x < WORLD_PX_W - 4; x += 7) {
-      const h = hash2(x, 2.1)
-      const gy = SURFACE_PX - 2 + Math.round(Math.sin((x / PPU - NEST_W / 2) * 0.7) * 1.4)
-      ctx.fillStyle = '#3f6e2c'
-      ctx.fillRect(x, gy - 2, 2, 2)
-      if (h > 0.72) {
-        ctx.fillStyle = h > 0.86 ? '#ffd858' : '#ff7878'
-        ctx.fillRect(x + 1, gy - 3, 1, 1)
+    // 草むら＆赤・黄・白の野花
+    for (let x = 4; x < WORLD_PX_W - 4; x += 5) {
+      const h = hash2(x, 2.7)
+      const gy = SURFACE_PX - 2 + Math.round(Math.sin((x / PPU - NEST_W / 2) * 0.65) * 1.4)
+      ctx.fillStyle = h > 0.5 ? '#66aa44' : '#4a8436'
+      ctx.fillRect(x, gy - 2, 1, 2)
+      if (h > 0.78) {
+        ctx.fillStyle = h > 0.9 ? '#ffd858' : h > 0.84 ? '#ff6c6c' : '#fff6e4'
+        ctx.fillRect(x, gy - 3, 1, 1)
       }
     }
 
-    // アリ塚入口（手前層のみ）
-    const ent = nest.front.chambers[0]
+    // 手前層のアリ塚＋石組み入口＋案内看板
     if (ent && !isBack) {
-      const ex = Math.round(this.wxToPx(ent.x))
+      const ex = entPx
       const ey = SURFACE_PX - 1
-      ctx.fillStyle = '#5c3c24'
-      ctx.fillRect(ex - 14, ey - 3, 28, 4)
-      ctx.fillStyle = '#8f603c'
-      ctx.fillRect(ex - 11, ey - 6, 22, 4)
-      ctx.fillStyle = '#ad7b50'
-      ctx.fillRect(ex - 8, ey - 8, 16, 3)
-      // 暗い入口穴
-      ctx.fillStyle = '#181014'
-      ctx.fillRect(ex - 5, ey - 7, 10, 5)
+      ctx.fillStyle = '#4c3020'
+      ctx.fillRect(ex - 16, ey - 3, 32, 4)
+      ctx.fillStyle = '#8e5e3a'
+      ctx.fillRect(ex - 13, ey - 6, 26, 4)
+      ctx.fillStyle = '#b48252'
+      ctx.fillRect(ex - 10, ey - 9, 20, 4)
+      // 入口の石枠＋暗い穴
+      ctx.fillStyle = '#7e766e'
+      ctx.fillRect(ex - 7, ey - 10, 14, 7)
+      ctx.fillStyle = '#aba396'
+      ctx.fillRect(ex - 6, ey - 10, 12, 1)
+      ctx.fillStyle = '#161016'
+      ctx.fillRect(ex - 5, ey - 8, 10, 6)
+      // 脇の木の看板
+      ctx.drawImage(decor.sign, ex + 15, ey - decor.sign.height + 1)
+    }
+  }
+
+  private drawRootsAndCracks(ctx: CanvasRenderingContext2D, layer: AntLayer, isBack: boolean) {
+    // 枝分かれして垂れ下がる木の根っこ（2 色濃淡）
+    const rootXs = [-5.4, -3.5, -1.8, 1.7, 3.6, 5.3]
+    for (let i = 0; i < rootXs.length; i++) {
+      let rx = Math.round(this.wxToPx(rootXs[i]))
+      const ry = SURFACE_PX + 2
+      const len = 26 + Math.round(hash2(i, 9.1) * 30)
+      for (let s = 0; s < len; s++) {
+        if (s % 4 === 0) rx += hash2(i, s) > 0.5 ? 1 : -1
+        ctx.fillStyle = '#2c1a12'
+        ctx.fillRect(rx - 1, ry + s, 1, 1)
+        ctx.fillStyle = s < len * 0.45 ? '#6e4628' : '#4a2e1a'
+        ctx.fillRect(rx, ry + s, s < len * 0.4 ? 2 : 1, 1)
+        if (s === 10 || s === 20 || s === 30) {
+          const dir = s === 20 ? -1 : 1
+          for (let b = 0; b < 8; b++) {
+            ctx.fillStyle = '#4a2e1a'
+            ctx.fillRect(rx + dir * b, ry + s + Math.floor(b * 0.55), 1, 1)
+          }
+        }
+      }
+    }
+
+    // 岩盤の細いひび割れ（フィッシャー）
+    for (let i = 0; i < 18; i++) {
+      const h1 = hash2(i * 4.3 + (isBack ? 31 : 0), 1.9)
+      const h2 = hash2(i * 6.1, 7.3 + (isBack ? 17 : 0))
+      const wx = (h1 - 0.5) * (NEST_W - 1.4)
+      const wy = -2.0 - h2 * (NEST_H - 3.0)
+      if (layer.sampleField(wx, wy) < 0.45) continue
+      let cx = Math.round(this.wxToPx(wx))
+      let cy = Math.round(this.wyToPy(wy))
+      const dir = h1 > 0.5 ? 1 : -1
+      ctx.fillStyle = '#241a22'
+      for (let s = 0; s < 10; s++) {
+        ctx.fillRect(cx, cy, 1, 1)
+        cx += dir
+        if (s % 2 === 0) cy += hash2(i, s) > 0.35 ? 1 : -1
+      }
+    }
+  }
+
+  private drawSubsurfaceDetails(ctx: CanvasRenderingContext2D, layer: AntLayer, isBack: boolean) {
+    const decor = getDecorSprites()
+
+    // 化石（アンモナイト・古代頭骨）を土中に 5〜6 個埋める！
+    for (let i = 0; i < 12; i++) {
+      const h1 = hash2(i * 7.1 + (isBack ? 41 : 0), 3.3)
+      const h2 = hash2(i * 2.9, 5.7 + (isBack ? 13 : 0))
+      const wx = (h1 - 0.5) * (NEST_W - 1.4)
+      const wy = -2.2 - h2 * (NEST_H - 3.4)
+      if (layer.sampleField(wx, wy) < 0.52) continue
+      const px = Math.round(this.wxToPx(wx))
+      const py = Math.round(this.wyToPy(wy))
+      const sp = i % 2 === 0 ? decor.ammonite : decor.skull
+      ctx.save()
+      ctx.globalAlpha = 0.78
+      ctx.drawImage(sp, px - (sp.width >> 1), py - (sp.height >> 1))
+      ctx.restore()
+    }
+
+    // 小石クラスター＋深層の枝分かれ鉱脈（シアン・ゴールド・アメジスト）
+    for (let i = 0; i < 46; i++) {
+      const h1 = hash2(i * 3.1 + (isBack ? 20 : 0), 4.7)
+      const h2 = hash2(i * 5.7, 8.3 + (isBack ? 11 : 0))
+      const wx = (h1 - 0.5) * (NEST_W - 1.1)
+      const wy = -1.2 - h2 * (NEST_H - 2.0)
+      if (layer.sampleField(wx, wy) < 0.36) continue
+      const px = Math.round(this.wxToPx(wx))
+      const py = Math.round(this.wyToPy(wy))
+      if (wy > -8.6) {
+        // 3 階調の丸い小石クラスター
+        ctx.fillStyle = '#2e2424'
+        ctx.fillRect(px - 2, py - 1, 6, 4)
+        ctx.fillStyle = '#857a6e'
+        ctx.fillRect(px - 1, py - 1, 4, 3)
+        ctx.fillStyle = '#bab09e'
+        ctx.fillRect(px - 1, py - 1, 2, 1)
+      } else {
+        // 鉱脈クラスター（2〜3 粒が固まって輝く）
+        const kind = i % 3
+        const dark = kind === 0 ? '#2b88a8' : kind === 1 ? '#b87c1e' : '#7648b8'
+        const bright = kind === 0 ? '#9ef8ff' : kind === 1 ? '#ffe878' : '#e0b0ff'
+        for (const [ox, oy] of [
+          [0, 0],
+          [3, 1],
+          [-2, 2],
+        ]) {
+          ctx.fillStyle = '#16121c'
+          ctx.fillRect(px + ox - 1, py + oy - 1, 4, 4)
+          ctx.fillStyle = dark
+          ctx.fillRect(px + ox, py + oy, 2, 2)
+          ctx.fillStyle = bright
+          ctx.fillRect(px + ox, py + oy, 1, 1)
+        }
+      }
     }
   }
 
@@ -339,68 +563,157 @@ export class Renderer2D {
     const fy = Math.round(this.wyToPy(ch.floorY))
     const rxPx = Math.round(ch.rx * PPU)
     const ryPx = Math.round(ch.ry * PPU)
+    const decor = getDecorSprites()
 
-    // 1. 床の石畳（溶岩・スライム・温泉・キノコ以外）
+    // 1. 背景の装飾柱・石積みアーチ（建築部屋に奥行きを与える）
+    if (ch.kind === 'inn' || ch.kind === 'shop' || ch.kind === 'treasury' || ch.kind === 'trap' || ch.kind === 'boss' || ch.kind === 'core') {
+      const col = ch.kind === 'boss' || ch.kind === 'core' ? '#2c223e' : '#3a2d28'
+      const hi = ch.kind === 'boss' || ch.kind === 'core' ? '#463860' : '#54433a'
+      const span = Math.round(rxPx * 0.62)
+      const h = Math.round(ryPx * 0.72)
+      for (const sx of [-span, span]) {
+        ctx.fillStyle = col
+        ctx.fillRect(cx + sx - 2, fy - h, 4, h - 1)
+        ctx.fillStyle = hi
+        ctx.fillRect(cx + sx - 2, fy - h, 1, h - 1)
+      }
+    }
+
+    // 2. 床の石畳（ハイライト＋目地＋下影の 3 階調）
     if (ch.kind !== 'lava' && ch.kind !== 'slime' && ch.kind !== 'onsen' && ch.kind !== 'mushroom') {
-      const w = Math.round(rxPx * 1.3)
-      ctx.fillStyle = ch.kind === 'boss' ? '#2c243a' : '#58524c'
-      ctx.fillRect(cx - (w >> 1), fy - 2, w, 3)
-      ctx.fillStyle = ch.kind === 'boss' ? '#46385c' : '#857d74'
-      for (let tx = cx - (w >> 1) + 1; tx < cx + (w >> 1) - 3; tx += 6) {
+      const w = Math.round(rxPx * 1.34)
+      ctx.fillStyle = '#1a1418'
+      ctx.fillRect(cx - (w >> 1), fy - 3, w, 4)
+      ctx.fillStyle = ch.kind === 'boss' ? '#362a48' : '#686058'
+      ctx.fillRect(cx - (w >> 1) + 1, fy - 2, w - 2, 2)
+      ctx.fillStyle = ch.kind === 'boss' ? '#584874' : '#9c9286'
+      for (let tx = cx - (w >> 1) + 2; tx < cx + (w >> 1) - 4; tx += 6) {
         ctx.fillRect(tx, fy - 2, 4, 1)
       }
     }
 
-    // 2. 天井の鍾乳石・つらら
+    // 3. 天井の鍾乳石・つらら（2 階調シェーディング）
     const stalCount = ch.kind === 'core' || ch.kind === 'boss' ? 5 : 3
     for (let i = 0; i < stalCount; i++) {
-      const t = (i + 0.5) / stalCount - 0.5
-      const sx = Math.round(cx + t * rxPx * 1.18)
-      const ceilOffset = Math.round(ryPx * Math.sqrt(Math.max(0.25, 1 - (t * 1.2) ** 2)) * 0.9)
+      const u = (i + 0.5) / stalCount - 0.5
+      const sx = Math.round(cx + u * rxPx * 1.2)
+      const ceilOffset = Math.round(ryPx * Math.sqrt(Math.max(0.25, 1 - (u * 1.2) ** 2)) * 0.9)
       const sy = fy - ceilOffset
-      const h = 4 + ((ch.seed + i * 29) % 5)
-      ctx.fillStyle =
+      const h = 4 + ((ch.seed + i * 29) % 6)
+      const baseCol =
         ch.kind === 'crystal' || ch.kind === 'core'
-          ? '#6ee8ff'
+          ? '#4ab8d8'
           : ch.kind === 'lava'
             ? '#382c32'
             : ch.kind === 'boss'
               ? '#2e223d'
-              : '#6a5d56'
+              : '#5e524c'
+      const hiCol =
+        ch.kind === 'crystal' || ch.kind === 'core'
+          ? '#a8f8ff'
+          : ch.kind === 'boss'
+            ? '#4d3c66'
+            : '#8a7c72'
       for (let k = 0; k < h; k++) {
         const w = Math.max(1, Math.round(((h - k) / h) * 3))
+        ctx.fillStyle = baseCol
         ctx.fillRect(sx - (w >> 1), sy + k, w, 1)
+        if (w >= 2) {
+          ctx.fillStyle = hiCol
+          ctx.fillRect(sx - (w >> 1), sy + k, 1, 1)
+        }
       }
     }
 
-    // 3. 湿った部屋の苔＆垂れツタ
-    if (ch.kind === 'onsen' || ch.kind === 'mushroom' || ch.kind === 'slime' || ch.floorY > -5) {
-      ctx.fillStyle = '#3b7038'
-      ctx.fillRect(cx - Math.round(rxPx * 0.65), fy - 2, 7, 2)
-      ctx.fillRect(cx + Math.round(rxPx * 0.45), fy - 2, 6, 2)
-      ctx.fillStyle = '#62a44c'
-      ctx.fillRect(cx - Math.round(rxPx * 0.62), fy - 3, 4, 1)
+    // 4. 吊り鎖（罠・宝物庫・守護者の間）または 垂れツタ（温泉・キノコ・スライム）
+    if (ch.kind === 'trap' || ch.kind === 'treasury' || ch.kind === 'boss') {
+      const chainX = cx + Math.round(rxPx * 0.44)
+      const topY = fy - Math.round(ryPx * 0.85)
+      for (let y = 0; y < 10; y += 2) {
+        ctx.fillStyle = y % 4 === 0 ? '#7c8696' : '#4a505e'
+        ctx.fillRect(chainX, topY + y, 1, 2)
+      }
+    } else if (ch.kind === 'onsen' || ch.kind === 'mushroom' || ch.kind === 'slime') {
+      for (const vx of [cx - Math.round(rxPx * 0.52), cx + Math.round(rxPx * 0.48)]) {
+        const topY = fy - Math.round(ryPx * 0.82)
+        const vLen = 7 + (ch.seed % 5)
+        for (let y = 0; y < vLen; y++) {
+          ctx.fillStyle = y % 2 === 0 ? '#4e9642' : '#326630'
+          ctx.fillRect(vx + (y % 3 === 0 ? 1 : 0), topY + y, 1, 1)
+        }
+      }
     }
 
-    // 4. 奥の層との石門ポータルアーチ
+    // 5. 部屋の隅の小さな蜘蛛の巣（古い迷宮感！）
+    if (ch.kind === 'trap' || ch.kind === 'treasury' || ch.kind === 'entrance' || ch.kind === 'altar') {
+      const webX = cx - Math.round(rxPx * 0.66)
+      const webY = fy - Math.round(ryPx * 0.72)
+      ctx.save()
+      ctx.globalAlpha = 0.42
+      ctx.drawImage(decor.cobweb, webX, webY)
+      ctx.restore()
+    }
+
+    // 6. 湿った部屋の苔
+    if (ch.kind === 'onsen' || ch.kind === 'mushroom' || ch.kind === 'slime' || ch.floorY > -5) {
+      ctx.fillStyle = '#366834'
+      ctx.fillRect(cx - Math.round(rxPx * 0.66), fy - 2, 8, 2)
+      ctx.fillRect(cx + Math.round(rxPx * 0.46), fy - 2, 7, 2)
+      ctx.fillStyle = '#6eb452'
+      ctx.fillRect(cx - Math.round(rxPx * 0.63), fy - 3, 5, 1)
+    }
+
+    // 7. 奥の層との石門ポータルアーチ
     if (ch.hasPortal) {
       const px = cx + 8
       const py = fy
-      ctx.fillStyle = '#181218'
+      ctx.fillStyle = '#140e16'
       ctx.fillRect(px - 6, py - 13, 12, 13)
-      ctx.fillStyle = '#7e766c'
+      ctx.fillStyle = '#6c655e'
       ctx.fillRect(px - 7, py - 12, 2, 12)
       ctx.fillRect(px + 5, py - 12, 2, 12)
       ctx.fillRect(px - 6, py - 14, 12, 2)
-      ctx.fillStyle = '#a89f92'
+      ctx.fillStyle = '#b4aa9a'
       ctx.fillRect(px - 5, py - 14, 10, 1)
-      // 内部の紫ルーン輝き
-      ctx.fillStyle = '#a478ff'
+      ctx.fillStyle = '#b082ff'
       ctx.fillRect(px - 1, py - 11, 2, 2)
     }
   }
 
-  /** 毎フレーム描画：プリベイク断面＋動的部屋ギミック＋番人＋侵入者＋火花＆エネルギー玉＋2D ライティング */
+  /** 3 段階クオンタイズ（段付き）ピクセルライティング：ぼやけない本格ドット絵の光輪！ */
+  private drawQuantizedLights(
+    ctx: CanvasRenderingContext2D,
+    lights: { x: number; y: number; r: number; col: string; alpha: number }[],
+  ) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'lighter'
+    for (const ls of lights) {
+      const lx = Math.round(ls.x)
+      const ly = Math.round(ls.y)
+      const r1 = Math.round(ls.r)
+      const r2 = Math.round(ls.r * 0.62)
+      const r3 = Math.round(ls.r * 0.3)
+      ctx.fillStyle = ls.col
+
+      ctx.globalAlpha = ls.alpha * 0.28
+      ctx.beginPath()
+      ctx.arc(lx, ly, r1, 0, Math.PI * 2)
+      ctx.fill()
+
+      ctx.globalAlpha = ls.alpha * 0.42
+      ctx.beginPath()
+      ctx.arc(lx, ly, r2, 0, Math.PI * 2)
+      ctx.fill()
+
+      ctx.globalAlpha = ls.alpha * 0.55
+      ctx.beginPath()
+      ctx.arc(lx, ly, r3, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
+  /** 毎フレーム描画 */
   render(
     canvas: HTMLCanvasElement,
     nest: AntNest,
@@ -423,10 +736,32 @@ export class Renderer2D {
     ctx.clearRect(0, 0, WORLD_PX_W, WORLD_PX_H)
     ctx.drawImage(this.layerCache[wantLayer], 0, 0)
 
-    // 2. 部屋ごとのアニメーション仕掛け・松明・極小番人・ランク星
+    // 1.5 地上の丘に「稼ぎ＆撃退数で勝手に育つ 2D ドット絵の城」を描画！
+    const decor = getDecorSprites()
+    const score = raiders.totalGold + raiders.totalDefeated * 35
+    const castleKey = score >= 1200 ? 'castle3' : score >= 350 ? 'castle2' : 'castle1'
+    const castleImg = decor[castleKey]
+    const castleX = 186
+    const castleY = SURFACE_PX - 7
+    ctx.drawImage(castleImg, castleX - (castleImg.width >> 1), castleY - castleImg.height)
+
+    // 2. 部屋ごとのアニメーション仕掛け・松明・水滴・極小番人・ランク星
     const lightSpots: { x: number; y: number; r: number; col: string; alpha: number }[] = []
     for (const ch of layer.chambers) {
       this.drawChamberAnimated(ctx, ch, t, lightSpots)
+      // 湿った部屋の天井から落ちる 1px 水滴アニメ
+      if (ch.kind === 'onsen' || ch.kind === 'mushroom' || ch.kind === 'crystal') {
+        const dropT = (t * 0.65 + ch.seed * 0.013) % 1
+        if (dropT < 0.72) {
+          const p = dropT / 0.72
+          const dx = Math.round(this.wxToPx(ch.x - ch.rx * 0.28))
+          const topY = Math.round(this.wyToPy(ch.floorY + ch.ry * 0.75))
+          const fy = Math.round(this.wyToPy(ch.floorY))
+          const dy = Math.round(topY + p * p * (fy - topY - 2))
+          ctx.fillStyle = '#9cf6ff'
+          ctx.fillRect(dx, dy, 1, 2)
+        }
+      }
       if (ch.level > 1) {
         const cx = Math.round(this.wxToPx(ch.x))
         const topY = Math.round(this.wyToPy(ch.floorY + ch.ry * 0.82))
@@ -465,7 +800,6 @@ export class Renderer2D {
       const hop = r.hitFlash > 0 ? Math.round(Math.sin(r.hitFlash * Math.PI) * 3) : 0
       drawPixelSprite(ctx, spr, frame, px, py - hop, r.facing < 0, r.hitFlash > 0.35)
 
-      // 頭上のくっきり極小 HP バー（1px 枠）
       const bw = 10
       const bx = Math.round(px - bw / 2)
       const by = Math.round(py - spr.h - 4 - hop)
@@ -477,11 +811,10 @@ export class Renderer2D {
       ctx.fillStyle = r.hp / r.maxHp > 0.4 ? '#ff5e58' : '#ffb84c'
       ctx.fillRect(bx, by, fillW, 2)
 
-      // ランタンの小さなあたたかい光輪
-      lightSpots.push({ x: px + r.facing * 3, y: py - 5, r: 14, col: '#ffd27a', alpha: 0.22 })
+      lightSpots.push({ x: px + r.facing * 3, y: py - 5, r: 13, col: '#ffd27a', alpha: 0.24 })
     }
 
-    // 4. 衝撃リング（ドット絵円）
+    // 4. 衝撃リング
     for (const b of raiders.bursts) {
       if (b.layer !== wantLayer) continue
       const p = b.age / b.maxAge
@@ -507,7 +840,7 @@ export class Renderer2D {
       ctx.fillRect(sx, sy, 2, 2)
     }
 
-    // 6. コアへ飛ぶエネルギー玉（尾引き＋輝き）
+    // 6. コアへ飛ぶエネルギー玉
     for (const o of raiders.orbs) {
       if (o.layer !== wantLayer) continue
       const ox = Math.round(this.wxToPx(o.x))
@@ -527,36 +860,24 @@ export class Renderer2D {
       ctx.fillRect(ox + 1, oy, 1, 1)
       ctx.fillRect(ox, oy - 2, 1, 1)
       ctx.fillRect(ox, oy + 1, 1, 1)
-      lightSpots.push({ x: ox, y: oy, r: 10, col: o.color, alpha: 0.3 })
+      lightSpots.push({ x: ox, y: oy, r: 9, col: o.color, alpha: 0.34 })
     }
 
-    // 7. 2D 加算ピクセルライティング（画質:高で華やかに、低で省電力）
+    // 7. ぼやけない 3 段階クオンタイズ・ピクセルライティング
     if (highQuality) {
-      ctx.save()
-      ctx.globalCompositeOperation = 'lighter'
-      for (const ls of lightSpots) {
-        const grad = ctx.createRadialGradient(ls.x, ls.y, 1, ls.x, ls.y, ls.r)
-        grad.addColorStop(0, ls.col)
-        grad.addColorStop(1, 'rgba(0,0,0,0)')
-        ctx.globalAlpha = ls.alpha
-        ctx.fillStyle = grad
-        ctx.fillRect(ls.x - ls.r, ls.y - ls.r, ls.r * 2, ls.r * 2)
-      }
-      ctx.restore()
+      this.drawQuantizedLights(ctx, lightSpots)
     }
 
-    // 8. 画面キャンバスへくっきりニアレストネイバー転写
+    // 8. 画面キャンバスへニアレストネイバー拡大転写
     const viewW = canvas.width
     const viewH = canvas.height
     const vctx = canvas.getContext('2d')!
     vctx.imageSmoothingEnabled = false
 
-    // 背景色（画面余白を地下の深いトーンで馴染ませる）
-    vctx.fillStyle = '#1d1b24'
+    vctx.fillStyle = '#1b1822'
     vctx.fillRect(0, 0, viewW, viewH)
 
-    // 縦長スマホでも横幅がピッタリ収まり、ズームで拡大・スクロールできるスケール計算
-    const fitScale = Math.min(viewW / WORLD_PX_W, (viewH - 130) / WORLD_PX_H)
+    const fitScale = Math.min(viewW / WORLD_PX_W, (viewH - 126) / WORLD_PX_H)
     const scale = Math.max(1, fitScale / Math.max(0.38, camZoom))
     const focusPx = this.wxToPx(camX)
     const focusPy = this.wyToPy(camY)
@@ -592,23 +913,22 @@ export class Renderer2D {
     const ryPx = Math.round(ch.ry * PPU)
     const resSprites = getResidentSprites()
 
-    // 壁松明（炎揺らぎ＋ライト）
+    // 壁松明
     if (ch.torch && ch.kind !== 'core' && ch.kind !== 'crystal' && ch.kind !== 'altar' && ch.kind !== 'lava' && ch.kind !== 'slime') {
       const tx = cx - Math.round(rxPx * 0.48)
       const ty = fy - Math.min(16, Math.round(ryPx * 0.52))
-      ctx.fillStyle = '#5c3b22'
+      ctx.fillStyle = '#4e311c'
       ctx.fillRect(tx, ty, 2, 5)
       const flick = Math.floor(t * 9 + ch.seed) % 3
-      ctx.fillStyle = '#ff9234'
+      ctx.fillStyle = '#ff882c'
       ctx.fillRect(tx - 1, ty - 3 - (flick === 0 ? 1 : 0), 4, 3 + (flick === 0 ? 1 : 0))
-      ctx.fillStyle = '#fff08a'
+      ctx.fillStyle = '#fff296'
       ctx.fillRect(tx, ty - 2, 2, 2)
-      lights.push({ x: tx + 1, y: ty - 2, r: 24 + flick * 2, col: '#ffaa44', alpha: 0.2 })
+      lights.push({ x: tx + 1, y: ty - 2, r: 22 + flick * 2, col: '#ffaa44', alpha: 0.24 })
     }
 
     switch (ch.kind) {
       case 'entrance': {
-        // 木の支え梁＋揺れる吊りランタン＋赤い敷物＋タル
         ctx.fillStyle = '#5a3a22'
         ctx.fillRect(cx - 13, fy - 16, 2, 15)
         ctx.fillRect(cx + 11, fy - 16, 2, 15)
@@ -616,9 +936,11 @@ export class Renderer2D {
         const sway = Math.round(Math.sin(t * 2.5) * 1)
         ctx.fillStyle = '#ffe078'
         ctx.fillRect(cx - 1 + sway, fy - 14, 3, 4)
-        lights.push({ x: cx + sway, y: fy - 12, r: 22, col: '#ffd268', alpha: 0.24 })
+        lights.push({ x: cx + sway, y: fy - 12, r: 21, col: '#ffd268', alpha: 0.28 })
         ctx.fillStyle = '#c84840'
-        ctx.fillRect(cx - 12, fy - 2, 24, 2)
+        ctx.fillRect(cx - 12, fy - 3, 24, 2)
+        ctx.fillStyle = '#f4c858'
+        ctx.fillRect(cx - 11, fy - 3, 22, 1)
         ctx.fillStyle = '#8c5c34'
         ctx.fillRect(cx - 18, fy - 7, 5, 6)
         ctx.fillStyle = '#4e311c'
@@ -627,7 +949,6 @@ export class Renderer2D {
       }
 
       case 'inn': {
-        // ベッド＋掛け布団＋枕＋ランプ台＋極小店主
         ctx.fillStyle = '#5a3a22'
         ctx.fillRect(cx - 12, fy - 5, 18, 4)
         ctx.fillStyle = '#d44c44'
@@ -643,12 +964,10 @@ export class Renderer2D {
       }
 
       case 'shop': {
-        // 売店カウンター＋赤白しましま屋根＋カラフルポーション瓶＋極小店主
         ctx.fillStyle = '#8c5c34'
         ctx.fillRect(cx - 12, fy - 8, 22, 7)
         ctx.fillStyle = '#5a3a22'
         ctx.fillRect(cx - 12, fy - 8, 22, 1)
-        // 屋根
         for (let i = 0; i < 6; i++) {
           ctx.fillStyle = i % 2 === 0 ? '#d44c44' : '#f4e8d0'
           ctx.fillRect(cx - 13 + i * 4, fy - 19, 4, 3)
@@ -663,7 +982,6 @@ export class Renderer2D {
       }
 
       case 'onsen': {
-        // 石風呂＋ゆらめく温泉水面＋岩灯籠＋立ち上る湯気ピクセル
         const w = Math.min(34, Math.round(rxPx * 1.25))
         ctx.fillStyle = '#7e766c'
         ctx.fillRect(cx - (w >> 1), fy - 5, w, 5)
@@ -672,7 +990,6 @@ export class Renderer2D {
         const shim = Math.floor(t * 5) % 4
         ctx.fillStyle = '#aef8f4'
         ctx.fillRect(cx - 8 + shim * 3, fy - 4, 5, 1)
-        // 湯気
         for (let i = 0; i < 4; i++) {
           const ph = (t * 0.45 + i * 0.25 + ch.seed * 0.001) % 1
           const sy = Math.round(fy - 7 - ph * 12)
@@ -680,12 +997,11 @@ export class Renderer2D {
           ctx.fillStyle = ph < 0.7 ? 'rgba(235, 250, 255, 0.72)' : 'rgba(235, 250, 255, 0.3)'
           ctx.fillRect(sx, sy, 2, 2)
         }
-        lights.push({ x: cx, y: fy - 5, r: 24, col: '#5cf0e8', alpha: 0.2 })
+        lights.push({ x: cx, y: fy - 5, r: 22, col: '#5cf0e8', alpha: 0.24 })
         break
       }
 
       case 'mushroom': {
-        // 大小 5 本の発光キノコ＋舞い上がる毒胞子
         const specs: [number, number, string, string][] = [
           [-12, 7, '#58e8d0', '#b8fff0'],
           [-5, 11, '#c87cf8', '#f0d0ff'],
@@ -710,12 +1026,11 @@ export class Renderer2D {
           ctx.fillStyle = '#96ffb8'
           ctx.fillRect(sx, sy, 1, 1)
         }
-        lights.push({ x: cx, y: fy - 8, r: 24, col: '#70f8b8', alpha: 0.18 })
+        lights.push({ x: cx, y: fy - 8, r: 22, col: '#70f8b8', alpha: 0.22 })
         break
       }
 
       case 'slime': {
-        // スライム沼＋ぷるぷる泡＋極小スライム番人
         const w = Math.min(34, Math.round(rxPx * 1.25))
         ctx.fillStyle = '#68625c'
         ctx.fillRect(cx - (w >> 1), fy - 4, w, 4)
@@ -729,18 +1044,16 @@ export class Renderer2D {
           }
         }
         drawPixelSprite(ctx, resSprites.slime, Math.floor(t * 4 + ch.id) & 1, cx + 8, fy - 3, false, false)
-        lights.push({ x: cx, y: fy - 5, r: 24, col: '#62f26e', alpha: 0.22 })
+        lights.push({ x: cx, y: fy - 5, r: 22, col: '#62f26e', alpha: 0.26 })
         break
       }
 
       case 'treasury': {
-        // 山盛り金貨＋パカッと口を開けるミミック風宝箱
         ctx.fillStyle = '#ffd24c'
         ctx.fillRect(cx - 14, fy - 4, 7, 3)
         ctx.fillRect(cx - 12, fy - 6, 3, 2)
         ctx.fillRect(cx + 6, fy - 4, 8, 3)
         ctx.fillRect(cx + 8, fy - 6, 4, 2)
-        // 宝箱
         const open = Math.sin(t * 2.1 + ch.seed * 0.01) > 0.55
         ctx.fillStyle = '#181116'
         ctx.fillRect(cx - 6, fy - 9, 12, 8)
@@ -749,7 +1062,6 @@ export class Renderer2D {
         ctx.fillStyle = '#ffd24c'
         ctx.fillRect(cx - 5, open ? fy - 11 : fy - 8, 10, 2)
         if (open) {
-          // 牙チラッ！
           ctx.fillStyle = '#fff6e4'
           ctx.fillRect(cx - 4, fy - 8, 1, 2)
           ctx.fillRect(cx - 1, fy - 8, 1, 2)
@@ -759,7 +1071,6 @@ export class Renderer2D {
       }
 
       case 'trap': {
-        // 床トゲプレート＋天井から左右に揺れる巨大振り子斧！
         const w = Math.min(28, Math.round(rxPx * 1.1))
         ctx.fillStyle = '#5c6676'
         ctx.fillRect(cx - (w >> 1), fy - 2, w, 2)
@@ -768,7 +1079,6 @@ export class Renderer2D {
           ctx.fillRect(sx, fy - 5, 1, 3)
           ctx.fillRect(sx - 1, fy - 3, 3, 1)
         }
-        // 振り子斧
         const pivotY = fy - Math.round(ryPx * 0.88)
         const ang = Math.sin(t * 2.9 + ch.seed * 0.01) * 0.62
         const bx = cx + Math.round(Math.sin(ang) * 14)
@@ -787,7 +1097,6 @@ export class Renderer2D {
       }
 
       case 'lava': {
-        // 灼熱の溶岩だまり＋赤熱マグマ＋弾ける火の粉
         const w = Math.min(34, Math.round(rxPx * 1.25))
         ctx.fillStyle = '#362d34'
         ctx.fillRect(cx - (w >> 1), fy - 4, w, 4)
@@ -803,12 +1112,11 @@ export class Renderer2D {
           ctx.fillStyle = ph < 0.5 ? '#ffe268' : '#ff6428'
           ctx.fillRect(ex, ey, 2, 2)
         }
-        lights.push({ x: cx, y: fy - 6, r: 28, col: '#ff6428', alpha: 0.28 })
+        lights.push({ x: cx, y: fy - 6, r: 26, col: '#ff6428', alpha: 0.32 })
         break
       }
 
       case 'crystal': {
-        // 輝く結晶クラスター＋上昇する水色粒子
         const shards: [number, number, string][] = [
           [-9, 10, '#6ce8ff'],
           [-2, 15, '#c898ff'],
@@ -826,12 +1134,11 @@ export class Renderer2D {
           ctx.fillStyle = '#a8f8ff'
           ctx.fillRect(cx - 7 + i * 7, Math.round(fy - 7 - ph * 12), 1, 1)
         }
-        lights.push({ x: cx, y: fy - 9, r: 26, col: '#78eeff', alpha: 0.24 })
+        lights.push({ x: cx, y: fy - 9, r: 24, col: '#78eeff', alpha: 0.28 })
         break
       }
 
       case 'altar': {
-        // 召喚の魔方陣＋浮遊回転ルーン石＋極小影ウィスプ
         ctx.fillStyle = '#b478ff'
         ctx.fillRect(cx - 10, fy - 2, 20, 1)
         ctx.fillStyle = '#7cf0ff'
@@ -842,19 +1149,17 @@ export class Renderer2D {
         ctx.fillStyle = '#ffffff'
         ctx.fillRect(cx - 1, fy - 13 + bob, 2, 3)
         drawPixelSprite(ctx, resSprites.wisp, Math.floor(t * 3 + ch.id) & 1, cx + 11, fy - 3 + bob, true, false)
-        lights.push({ x: cx, y: fy - 11, r: 26, col: '#c484ff', alpha: 0.26 })
+        lights.push({ x: cx, y: fy - 11, r: 24, col: '#c484ff', alpha: 0.3 })
         break
       }
 
       case 'boss': {
-        // 黒曜石の台座＋深紅の目の石柱＋浮遊大剣＋極小骸骨衛兵
         ctx.fillStyle = '#2a2038'
         ctx.fillRect(cx - 13, fy - 17, 3, 16)
         ctx.fillRect(cx + 10, fy - 17, 3, 16)
         ctx.fillStyle = '#ff486a'
         ctx.fillRect(cx - 12, fy - 15, 1, 2)
         ctx.fillRect(cx + 11, fy - 15, 1, 2)
-        // 浮遊大剣
         const bob = Math.round(Math.sin(t * 2.5 + ch.seed) * 2)
         ctx.fillStyle = '#dce4f0'
         ctx.fillRect(cx - 1, fy - 20 + bob, 3, 12)
@@ -863,20 +1168,17 @@ export class Renderer2D {
         ctx.fillStyle = '#ff486a'
         ctx.fillRect(cx, fy - 9 + bob, 1, 2)
         drawPixelSprite(ctx, resSprites.sentry, Math.floor(t * 3 + ch.id) & 1, cx - 8, fy - 1, false, false)
-        lights.push({ x: cx, y: fy - 12, r: 30, col: '#ff486a', alpha: 0.28 })
+        lights.push({ x: cx, y: fy - 12, r: 28, col: '#ff486a', alpha: 0.32 })
         break
       }
 
       case 'core': {
-        // 最深部の巨大ダンジョンコア＋衛星結晶＋吸収鼓動！
         const pulse = this.corePulse
         const bob = Math.round(Math.sin(t * 2.2) * 2)
-        // 台座
         ctx.fillStyle = '#706878'
         ctx.fillRect(cx - 14, fy - 6, 28, 5)
         ctx.fillStyle = '#b478ff'
         ctx.fillRect(cx - 16, fy - 2, 32, 1)
-        // コア本体（鼓動で大きく輝く）
         const cw = Math.round(10 + pulse * 4)
         const chH = Math.round(16 + pulse * 5)
         const cy = fy - 17 + bob
@@ -886,7 +1188,6 @@ export class Renderer2D {
         ctx.fillRect(cx - (cw >> 1), cy - (chH >> 1), cw, chH)
         ctx.fillStyle = '#ffffff'
         ctx.fillRect(cx - (cw >> 2), cy - (chH >> 2), Math.max(2, cw >> 1), Math.max(3, chH >> 1))
-        // 衛星クリスタル 4 基
         for (let i = 0; i < 4; i++) {
           const a = t * (1.4 + pulse) + (i / 4) * Math.PI * 2
           const sx = Math.round(cx + Math.cos(a) * 16)
@@ -897,9 +1198,9 @@ export class Renderer2D {
         lights.push({
           x: cx,
           y: cy,
-          r: 44 + pulse * 18,
+          r: 40 + pulse * 16,
           col: '#d294ff',
-          alpha: 0.34 + pulse * 0.2,
+          alpha: 0.36 + pulse * 0.22,
         })
         break
       }
