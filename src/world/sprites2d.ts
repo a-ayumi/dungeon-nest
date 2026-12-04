@@ -6,7 +6,7 @@
  * - すべて 1px 暗色アウトライン付きで、暗い洞窟内でも一目でキャラが識別できる！
  */
 
-export type RaiderRole = 'knight' | 'rogue' | 'mage' | 'explorer'
+export type RaiderRole = 'knight' | 'rogue' | 'mage' | 'explorer' | 'goldHero'
 export type ResidentKind = 'slime' | 'wisp' | 'sentry' | 'keeper'
 
 export interface RaiderRoleSpec {
@@ -15,6 +15,7 @@ export interface RaiderRoleSpec {
   speed: number
   reward: number
   goldDrop: number
+  isRare?: boolean
 }
 
 export const RAIDER_ROLE_SPEC: Record<RaiderRole, RaiderRoleSpec> = {
@@ -22,6 +23,7 @@ export const RAIDER_ROLE_SPEC: Record<RaiderRole, RaiderRoleSpec> = {
   rogue: { label: '盗賊', hp: 64, speed: 1.98, reward: 28, goldDrop: 18 },
   mage: { label: '魔導士', hp: 70, speed: 1.62, reward: 40, goldDrop: 12 },
   explorer: { label: '探検家', hp: 78, speed: 1.72, reward: 32, goldDrop: 22 },
+  goldHero: { label: '黄金勇者', hp: 135, speed: 1.56, reward: 72, goldDrop: 85, isRare: true },
 }
 
 export interface SpritePair {
@@ -207,6 +209,36 @@ const EXPLORER_1 = [
   '..kkOkkOkk.',
   '..ko....ok.',
   '..kO....Ok.',
+  '..kk....kk.',
+  '...........',
+]
+
+const GOLD_HERO_0 = [
+  '..kyk.kyk..',
+  '..kyywyyk..',
+  '...kpypk..k',
+  '..kRyyyykwk',
+  '.kRkywwykwk',
+  '.kRkyYYykk.',
+  '.kRkyyyyk..',
+  '..kkYooYk..',
+  '...kYkkYk..',
+  '...kY..Yk..',
+  '...kk..kk..',
+  '...........',
+]
+
+const GOLD_HERO_1 = [
+  '..kyk.kyk..',
+  '..kyywyyk..',
+  '...kpypk...',
+  '..kRyyyykk.',
+  '.kRkywwykwk',
+  '.kRkyYYykwk',
+  '.kRkyyyykk.',
+  '..kkYooYk..',
+  '..kYk..kYk.',
+  '..kY....Yk.',
   '..kk....kk.',
   '...........',
 ]
@@ -437,6 +469,7 @@ export function getRaiderSprites(): Record<RaiderRole, SpritePair> {
       rogue: makeSprite(ROGUE_0, ROGUE_1),
       mage: makeSprite(MAGE_0, MAGE_1),
       explorer: makeSprite(EXPLORER_0, EXPLORER_1),
+      goldHero: makeSprite(GOLD_HERO_0, GOLD_HERO_1),
     }
   }
   return raiderCache

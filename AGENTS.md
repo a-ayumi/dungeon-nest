@@ -19,12 +19,13 @@
 ## 構成（どこに何があるか）
 - `docs/PLAN.md` — 方針・段階表・決まったこと・測った数
 - `docs/kit/` — PULSAR から引き継いだゲーム作り知恵袋（進め方・見た目・コード見本）
-- `src/main.ts` — スマホ片手プレイ基本の 2D Canvas 描画ループ・パン＆ピンチズーム・方針/層切替・2D 投影の浮遊ポップアップ（`#fx-popups`）・デバッグ入口 `window.__dungeon`
-- `src/world/World.ts` — 純 2D 地下アリの巣の世界統括（Three.js 非依存）・方針（`DungeonPolicy`）連動・侵入者＆ポップアップキュー・コア鼓動・自動拡張（`ENERGY_TO_EXPAND`）
-- `src/world/sprites2d.ts` — 手打ちドット絵集（侵入者 4 種＋部屋番人 4 種＋環境スタンプ 9 種：アンモナイト/頭骨化石・蜘蛛の巣・オーク/松の木・看板・3 段階に育つ城）
-- `src/world/renderer2d.ts` — 純 2D ピクセルアートレンダラー（260×374 px・Hue-Shifted 5 階調・ボロノイ岩クラスター・SDF 法線ベベル・ひび割れ/化石/鉱脈/吊り鎖/ツタ/水滴・3 段階クオンタイズ光・3 層地表パノラマ＋育つ城）
+- `src/main.ts` — スマホ片手プレイ基本の 2D Canvas 描画ループ・パン＆ピンチズーム・方針/層/強化ボタン・自動セーブフック・2D 投影の浮遊ポップアップ・デバッグ入口 `window.__dungeon`
+- `src/world/World.ts` — 純 2D 地下アリの巣の世界統括・方針連動・ゴールド強化（`dungeonTier`）・自動セーブ＆オフライン進行復元・侵入者＆ポップアップキュー
+- `src/world/save.ts` — `localStorage` 自動セーブ＆留守の間オフライン進行（厳格な型・範囲検査付き）
+- `src/world/sprites2d.ts` — 手打ちドット絵集（侵入者 5 種：騎士・盗賊・魔導士・探検家＋レア黄金勇者、部屋番人 4 種、環境スタンプ 9 種）
+- `src/world/renderer2d.ts` — 純 2D ピクセルアートレンダラー（260×374 px・Hue-Shifted 5 階調・岩クラスター・SDF 法線ベベル・昼夜サイクル＆三日月・暖炉/売店看板/温泉湯口/回転ノコギリ・3 段階クオンタイズ光・育つ城）
 - `src/world/antNest.ts` — ランダム有機 2 層アリの巣ジェネレーター（連続 SDF＋Smooth-Min 合成、10 種の撃退/搾取パターン `CHAMBER_SPEC`、4 方針 `POLICY_SPEC`、部屋熟練ランク `level 1〜3`）
-- `src/world/raiders.ts` — 純 2D 侵入者シミュレーション（地表降下・巡回・被弾フラッシュ・倒れ消滅・10 パターン撃退・エネルギー玉＆火花＆ポップアップ）
+- `src/world/raiders.ts` — 純 2D 侵入者シミュレーション（レア黄金勇者 14% 出現・`dungeonTier` 倍率・被弾フラッシュ・倒れ消滅・10 パターン撃退・エネルギー玉＆火花＆ポップアップ）
 - `src/world/antNestMesh.ts` / `characters.ts` / `diorama.ts` / `psx.ts` / `fx.ts` / `textures.ts` / `fxprops.ts` / `flora.ts` / `eras.ts` / `surface.ts` / `dungeonGrid.ts` / `dungeonMesh.ts` / `workers.ts` — 旧 3D 試作モジュール（2D 移行後は未使用・参考保持）
 - `tools/test/verify.py` — Playwright によるスマホ縦画面（390×844）基本のエラー検査・102 秒早送り計測・5 枚撮影
 
@@ -42,10 +43,10 @@
 - 色・大きさ・速さ・収支バランスなどの数値は名前をつけて定数にまとめ、調整が 1 行ですむようにする
 
 ## デバッグの入口
-- `window.__dungeon`：`.world` / `.state()` / `.setPolicy('balanced'|'traps'|'arcane'|'hosp')` / `.setLayer('front'|'back')` / `.setCamera(azDeg, elDeg, zoom, y)` / `.regenerate(seed)` / `.dig(n)` / `.step(dt, n)`
+- `window.__dungeon`：`.world` / `.state()` / `.setPolicy(...)` / `.setLayer('front'|'back')` / `.upgrade()` / `.clearSave()` / `.setCamera(...)` / `.regenerate(seed)` / `.dig(n)` / `.step(dt, n)`
 - `world.update(dt)` を描画なしで回せば早送りできる
 
 ## しくみ（機能ごとに 1〜3 行。足したら書く）
-- **2D ピクセルアート・クラフト（`renderer2d.ts`）**：Hue-Shifted 5 階調ランプ＋岩塊クラスター＋SDF 法線ベベル（床リップ明・天井影）＋化石・ひび割れ・蜘蛛の巣・吊り鎖・ツタ・水滴＋3 段階クオンタイズ光＋稼ぎで育つ 3 段階の城を描画（JS バンドル 49 KB）
-- **手打ちドット絵キャラ（`sprites2d.ts`）**：1px 暗色輪郭＋2 フレームアニメの侵入者 4 種（騎士・盗賊・魔導士・探検家）と極小番人 4 種（スライム・影ウィスプ・骸骨衛兵・店主）をオフスクリーンキャッシュから高速描画
-- **敵が入る→倒れてポイント化→部屋ランクアップ**：被弾白フラッシュ＆のけぞり・倒れ消滅・`-dmg/+E` や `撃破 +E` の浮遊ポップアップ・コアへ飛ぶエネルギー玉に加え、活躍した部屋が自動で Lv.2 / Lv.3 へ昇格（天井に金色ダイヤ星）する
+- **2D ピクセルアート・クラフト＆昼夜サイクル（`renderer2d.ts`）**：Hue-Shifted 5 階調＋岩クラスター＋SDF 法線ベベル＋細密部屋ギミック（暖炉・看板・竹筒湯口・回転ノコギリ）＋昼→夕焼け→星空＆三日月の空サイクル＋稼ぎで育つ 3 段階の城を描画（JS バンドル 56 KB）
+- **手打ちドット絵キャラ＆レア黄金勇者（`sprites2d.ts`）**：1px 暗色輪郭＋2 フレームアニメの侵入者 4 種＋レア黄金勇者（オーラ＆高報酬）と極小番人 4 種をオフスクリーンキャッシュから高速描画
+- **放置経営サイクル＆自動セーブ（`World.ts`, `save.ts`）**：10 パターン撃退→部屋自動ランクアップ→G で迷宮全体強化（`dungeonTier`）→10 秒ごと＆離脱時に自動セーブし、再訪時はオフライン進行（最大 8 時間）を付与する

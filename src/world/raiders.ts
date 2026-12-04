@@ -143,11 +143,12 @@ export class RaiderSystem {
     this.spawnTimer = 0.8
   }
 
-  spawnRaider(nest: AntNest) {
+  spawnRaider(nest: AntNest): Raider | null {
     const ent = nest.front.chambers[0]
-    if (!ent) return
-    const roles: RaiderRole[] = ['knight', 'rogue', 'mage', 'explorer']
-    const role = roles[Math.floor(this.rand() * roles.length)]
+    if (!ent) return null
+    const baseRoles: RaiderRole[] = ['knight', 'rogue', 'mage', 'explorer']
+    const spawnRare = this.nextId > 2 && this.rand() < 0.14
+    const role: RaiderRole = spawnRare ? 'goldHero' : baseRoles[Math.floor(this.rand() * baseRoles.length)]
     const spec = RAIDER_ROLE_SPEC[role]
     const raider: Raider = {
       id: this.nextId++,
@@ -172,6 +173,7 @@ export class RaiderSystem {
       dyingTimer: 0,
     }
     this.raiders.push(raider)
+    return raider
   }
 
   private spawnBurst(x: number, y: number, layer: 0 | 1, color: string) {
@@ -220,15 +222,18 @@ export class RaiderSystem {
     dt: number,
     nest: AntNest,
     policy: DungeonPolicy,
+    dungeonTier: number,
     highQuality: boolean,
     onEvent: (ev: HarvestEvent) => void,
     onOrbAbsorbed?: () => void,
+    onRareSpawn?: (r: Raider) => void,
   ) {
     // 1. 侵入者の自動スポーン（常時 3〜4 人が迷宮内を探索中）
     this.spawnTimer -= dt
     const aliveCount = this.raiders.filter((r) => r.dyingTimer <= 0).length
     if (this.spawnTimer <= 0 && aliveCount < 4) {
-      this.spawnRaider(nest)
+      const spawned = this.spawnRaider(nest)
+      if (spawned && spawned.role === 'goldHero') onRareSpawn?.(spawned)
       this.spawnTimer = 2.5 + this.rand() * 1.8
     }
 
@@ -264,7 +269,7 @@ export class RaiderSystem {
       } else if (r.stayTimer > 0) {
         r.stayTimer -= dt
         if (r.stayTimer <= 0) {
-          const alive = this.triggerRoomGimmick(r, nest, core, policy, highQuality, onEvent)
+          const alive = this.triggerRoomGimmick(r, nest, core, policy, dungeonTier, highQuality, onEvent)
           if (!alive) {
             r.dyingTimer = 0.52
             continue
@@ -325,6 +330,7 @@ export class RaiderSystem {
     nest: AntNest,
     core: Chamber,
     policy: DungeonPolicy,
+    dungeonTier: number,
     highQuality: boolean,
     onEvent: (ev: HarvestEvent) => void,
   ): boolean {
@@ -334,9 +340,10 @@ export class RaiderSystem {
     const spec = CHAMBER_SPEC[ch.kind]
     if (spec.pattern === 'none') return true
 
-    const lvMul = CHAMBER_LEVEL_MUL[ch.level]
+    const tierMul = 1 + (Math.max(1, dungeonTier) - 1) * 0.25
+    const lvMul = CHAMBER_LEVEL_MUL[ch.level] * tierMul
     let dmg = Math.round(spec.dmg * lvMul)
-    if (r.role === 'knight' && spec.pattern === 'physical') dmg = Math.round(dmg * 0.8)
+    if ((r.role === 'knight' || r.role === 'goldHero') && spec.pattern === 'physical') dmg = Math.round(dmg * 0.8)
     if (r.role === 'knight' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.25)
     if (r.role === 'mage' && (spec.pattern === 'drain' || spec.pattern === 'boss')) dmg = Math.round(dmg * 1.25)
     if ((r.role === 'rogue' || r.role === 'explorer') && spec.pattern === 'lure') dmg = Math.round(dmg * 1.2)
@@ -371,17 +378,19 @@ export class RaiderSystem {
 
     if (defeated) {
       const roleSpec = RAIDER_ROLE_SPEC[r.role]
+      const isRare = Boolean(roleSpec.isRare)
       const bonus = Math.round((roleSpec.reward + gainEnergy) * (boosted ? 1.15 : 1.0))
-      this.totalGold += roleSpec.goldDrop
+      const dropGold = Math.round(roleSpec.goldDrop * tierMul)
+      this.totalGold += dropGold
       this.totalDefeated++
-      this.spawnOrbs(r.x, r.y, r.layer, core, 5, bonus, '#e4b2ff')
-      this.spawnSparks(r.x, r.y, r.layer, '#e4b2ff', highQuality ? 9 : 3)
+      this.spawnOrbs(r.x, r.y, r.layer, core, isRare ? 7 : 5, bonus, isRare ? '#ffe066' : '#e4b2ff')
+      this.spawnSparks(r.x, r.y, r.layer, isRare ? '#ffe066' : '#e4b2ff', highQuality ? (isRare ? 12 : 9) : 4)
       popups.push({
         x: r.x,
-        y: r.y + 0.85,
+        y: r.y + 0.88,
         layer: r.layer,
-        text: `撃破 +${bonus}E`,
-        color: '#e6b8ff',
+        text: isRare ? `★黄金撃破 +${bonus}E +${dropGold}G` : `撃破 +${bonus}E`,
+        color: isRare ? '#ffe268' : '#e6b8ff',
         big: true,
       })
       onEvent({
@@ -392,8 +401,10 @@ export class RaiderSystem {
         leveledUp,
         roomLevel: ch.level,
         energy: bonus,
-        gold: gainGold + roleSpec.goldDrop,
-        message: `${r.name}を「${spec.name} Lv.${ch.level}」で撃退！（+${bonus}E / +${gainGold + roleSpec.goldDrop}G）`,
+        gold: gainGold + dropGold,
+        message: isRare
+          ? `★レア「${r.name}」を「${spec.name}」で撃退！（+${bonus}E / +${gainGold + dropGold}G）`
+          : `${r.name}を「${spec.name} Lv.${ch.level}」で撃退！（+${bonus}E / +${gainGold + dropGold}G）`,
         popups,
       })
       return false

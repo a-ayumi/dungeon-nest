@@ -33,6 +33,7 @@ world.camZoom = targetZoom
 const policyBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#policy-bar button[data-policy]'))
 const layerBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#layer-bar button[data-layer]'))
 const btnZoom = document.getElementById('btn-zoom')!
+const btnUpgrade = document.getElementById('btn-upgrade')!
 const btnDig = document.getElementById('btn-dig')!
 const btnRegen = document.getElementById('btn-regen')!
 const btnQual = document.getElementById('btn-qual')!
@@ -78,6 +79,10 @@ btnZoom.addEventListener('click', () => {
   }
 })
 
+btnUpgrade.addEventListener('click', () => {
+  world.upgradeDungeon()
+  syncHud()
+})
 btnDig.addEventListener('click', () => {
   world.digOnce()
   syncHud()
@@ -90,6 +95,11 @@ btnRegen.addEventListener('click', () => {
 btnQual.addEventListener('click', () => {
   world.setQuality(!world.highQuality)
   btnQual.textContent = world.highQuality ? '画質:高' : '画質:低'
+})
+
+window.addEventListener('beforeunload', () => world.saveNow())
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') world.saveNow()
 })
 
 // スマホ親指操作：ドラッグでパン（上下深層スクロール＋左右移動）、2 本指ピンチ／ホイールでズーム
@@ -175,6 +185,10 @@ function syncHud() {
   elGold.textContent = String(s.gold)
   elChambers.textContent = `${s.frontChambers}+${s.backChambers}`
   elLog.textContent = s.lastLog
+  btnUpgrade.textContent = `強化T${s.dungeonTier} ${s.upgradeCost}G`
+  btnUpgrade.classList.toggle('ready', s.gold >= s.upgradeCost)
+  policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === s.policy))
+  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === s.layerView))
 }
 
 const api = {
@@ -188,6 +202,13 @@ const api = {
     applyLayer(view)
     world.render(canvas, 0.016)
   },
+  upgrade: () => {
+    const ok = world.upgradeDungeon()
+    syncHud()
+    world.render(canvas, 0.016)
+    return { ok, state: world.snapshot() }
+  },
+  clearSave: () => world.clearSave(),
   setCamera: (_azDeg: number, _elDeg: number, zoom = 1.0, y = -NEST_H * 0.48) => {
     targetZoom = zoom
     targetX = 0
