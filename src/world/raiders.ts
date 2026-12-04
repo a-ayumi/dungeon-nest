@@ -4,15 +4,17 @@ import {
   AntNest,
   CHAMBER_SPEC,
   NEST_D,
+  POLICY_SPEC,
   sampleTunnelCurve,
   type Chamber,
+  type DungeonPolicy,
   type HarvestPattern,
 } from './antNest'
 import type { LayerView } from './antNestMesh'
 
 /**
- * 侵入者（探検者）→ 部屋ごとの多彩な仕掛け（罠・毒・魔方陣・宝箱・結晶吸収・温泉・商業）で
- * 撃退／搾取 → 輝く「エネルギー玉（EnergyOrb）」がダンジョンコアへ吸い込まれるシステム。
+ * 侵入者（探検者）→ 部屋ごとの多彩な仕掛け（罠・溶岩・毒・スライム沼・魔方陣・宝箱・結晶吸収・温泉・商業・守護者）で
+ * 撃退／搾取 → 火花/霧エフェクト＆輝く「エネルギー玉（EnergyOrb）」がダンジョンコアへ吸い込まれるシステム。
  */
 
 export type RaiderRole = 'warrior' | 'rogue' | 'mage'
@@ -67,6 +69,17 @@ interface BurstFx {
   layer: 0 | 1
 }
 
+interface SparkFx {
+  x: number
+  y: number
+  z: number
+  vx: number
+  vy: number
+  age: number
+  maxAge: number
+  mesh: THREE.Mesh
+}
+
 export interface HarvestEvent {
   pattern: HarvestPattern
   roomName: string
@@ -91,6 +104,7 @@ export class RaiderSystem {
   readonly raiders: Raider[] = []
   private readonly orbs: EnergyOrb[] = []
   private readonly bursts: BurstFx[] = []
+  private readonly sparks: SparkFx[] = []
 
   private nextId = 1
   private spawnTimer = 1.4
@@ -101,17 +115,21 @@ export class RaiderSystem {
   totalGold = 0
   readonly patternCounts: Record<HarvestPattern, number> = {
     physical: 0,
+    burn: 0,
     poison: 0,
+    dissolve: 0,
     magic: 0,
     lure: 0,
     drain: 0,
     soothe: 0,
     trade: 0,
+    boss: 0,
     none: 0,
   }
 
   private readonly orbGeo = new THREE.OctahedronGeometry(0.11, 0)
   private readonly burstGeo = new THREE.RingGeometry(0.14, 0.34, 8)
+  private readonly sparkGeo = new THREE.BoxGeometry(0.065, 0.065, 0.065)
   private readonly hpBgMat = psx(new THREE.MeshBasicMaterial({ color: '#1b1416' }))
   private readonly hpFgMat = psx(new THREE.MeshBasicMaterial({ color: '#ff645c' }))
   private readonly lanternMat = psx(new THREE.MeshBasicMaterial({ color: '#ffde7a' }))
@@ -136,9 +154,11 @@ export class RaiderSystem {
     for (const r of this.raiders) r.root.removeFromParent()
     for (const o of this.orbs) o.mesh.removeFromParent()
     for (const b of this.bursts) b.mesh.removeFromParent()
+    for (const s of this.sparks) s.mesh.removeFromParent()
     this.raiders.length = 0
     this.orbs.length = 0
     this.bursts.length = 0
+    this.sparks.length = 0
     this.spawnTimer = 1.0
   }
 
@@ -222,6 +242,30 @@ export class RaiderSystem {
     this.bursts.push({ x, y: y + 0.3, z, age: 0, maxAge: 0.55, mesh, layer })
   }
 
+  private spawnSparks(x: number, y: number, layer: 0 | 1, color: string, count: number) {
+    const z = layer === 0 ? NEST_D * 0.68 : -NEST_D * 0.32
+    const target = layer === 0 ? this.frontGroup : this.backGroup
+    for (let i = 0; i < count; i++) {
+      const mat = psx(new THREE.MeshBasicMaterial({ color }))
+      const mesh = new THREE.Mesh(this.sparkGeo, mat)
+      mesh.position.set(x, y + 0.34, z)
+      mesh.userData.noShadow = true
+      target.add(mesh)
+      const ang = (i / count) * Math.PI * 2 + this.rand() * 0.7
+      const spd = 1.2 + this.rand() * 1.4
+      this.sparks.push({
+        x,
+        y: y + 0.34,
+        z,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd + 0.9,
+        age: 0,
+        maxAge: 0.42 + this.rand() * 0.2,
+        mesh,
+      })
+    }
+  }
+
   private spawnOrbs(x: number, y: number, layer: 0 | 1, core: Chamber, count: number, totalEnergy: number, color: string) {
     const z = layer === 0 ? NEST_D * 0.68 : -NEST_D * 0.32
     const tz = -NEST_D * 0.5
@@ -250,7 +294,15 @@ export class RaiderSystem {
     }
   }
 
-  update(dt: number, t: number, nest: AntNest, onEvent: (ev: HarvestEvent) => void) {
+  update(
+    dt: number,
+    t: number,
+    nest: AntNest,
+    policy: DungeonPolicy,
+    highQuality: boolean,
+    onEvent: (ev: HarvestEvent) => void,
+    onOrbAbsorbed?: () => void,
+  ) {
     // 1. 侵入者の自動スポーン（常時 2〜3 人が迷宮内を探索中）
     this.spawnTimer -= dt
     if (this.spawnTimer <= 0 && this.raiders.length < 3) {
@@ -281,7 +333,7 @@ export class RaiderSystem {
       } else if (r.stayTimer > 0) {
         r.stayTimer -= dt
         if (r.stayTimer <= 0) {
-          const alive = this.triggerRoomGimmick(r, nest, core, onEvent)
+          const alive = this.triggerRoomGimmick(r, nest, core, policy, highQuality, onEvent)
           if (!alive) {
             r.root.removeFromParent()
             this.raiders.splice(i, 1)
@@ -319,6 +371,7 @@ export class RaiderSystem {
       o.mesh.rotation.y = t * 5 + i
       if (dist < 0.45 || o.age > 3.2) {
         this.totalEnergy += o.energy
+        onOrbAbsorbed?.()
         o.mesh.removeFromParent()
         ;(o.mesh.material as THREE.Material).dispose()
         this.orbs.splice(i, 1)
@@ -339,12 +392,32 @@ export class RaiderSystem {
         ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.9
       }
     }
+
+    // 5. 火花・飛沫パーティクル
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i]
+      s.age += dt
+      const p = s.age / s.maxAge
+      if (p >= 1) {
+        s.mesh.removeFromParent()
+        ;(s.mesh.material as THREE.Material).dispose()
+        this.sparks.splice(i, 1)
+      } else {
+        s.vy -= 4.2 * dt
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+        s.mesh.position.set(s.x, s.y, s.z)
+        s.mesh.scale.setScalar(1 - p * 0.85)
+      }
+    }
   }
 
   private triggerRoomGimmick(
     r: Raider,
     nest: AntNest,
     core: Chamber,
+    policy: DungeonPolicy,
+    highQuality: boolean,
     onEvent: (ev: HarvestEvent) => void,
   ): boolean {
     const layer = nest.layers[r.layer]
@@ -353,45 +426,55 @@ export class RaiderSystem {
     const spec = CHAMBER_SPEC[ch.kind]
     if (spec.pattern === 'none') return true
 
-    // 部屋固有ダメージ（侵入者のタイプによる相性バリエーションも少し付与）
+    // 部屋固有ダメージ（侵入者のタイプによる相性バリエーション）
     let dmg = spec.dmg
     if (r.role === 'warrior' && spec.pattern === 'physical') dmg = Math.round(dmg * 0.82)
-    if (r.role === 'mage' && spec.pattern === 'drain') dmg = Math.round(dmg * 1.25)
+    if (r.role === 'warrior' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.2)
+    if (r.role === 'mage' && (spec.pattern === 'drain' || spec.pattern === 'boss')) dmg = Math.round(dmg * 1.25)
     if (r.role === 'rogue' && spec.pattern === 'lure') dmg = Math.round(dmg * 1.2)
+
+    // 現在の方針に合致する部屋ならエネルギー・ゴールド +20% ボーナス！
+    const boosted = POLICY_SPEC[policy].boostPatterns.includes(spec.pattern)
+    const mul = boosted ? 1.2 : 1.0
+    const gainGold = Math.round(spec.gold * mul)
+    const gainEnergy = Math.round(spec.energy * mul)
 
     r.hp = Math.max(0, r.hp - dmg)
     r.hitFlash = 1
     this.patternCounts[spec.pattern]++
-    this.totalGold += spec.gold
+    this.totalGold += gainGold
     this.spawnBurst(r.x, r.y, r.layer, spec.fxColor)
+    this.spawnSparks(r.x, r.y, r.layer, spec.fxColor, highQuality ? 5 : 2)
 
     const defeated = r.hp <= 0
     if (defeated) {
-      const bonus = ROLE_SPEC[r.role].reward + spec.energy
+      const bonus = Math.round((ROLE_SPEC[r.role].reward + gainEnergy) * (boosted ? 1.15 : 1.0))
       this.totalDefeated++
       this.spawnOrbs(r.x, r.y, r.layer, core, 4, bonus, '#d8a6ff')
+      this.spawnSparks(r.x, r.y, r.layer, '#d8a6ff', highQuality ? 7 : 3)
       onEvent({
         pattern: spec.pattern,
         roomName: spec.name,
         raiderName: r.name,
         defeated: true,
         energy: bonus,
-        gold: spec.gold,
+        gold: gainGold,
         message: `${r.name}を「${spec.name}」で撃退！（${spec.actionText} / +${bonus}E）`,
       })
       return false
     }
 
     // まだ生きているときも部屋から少しずつエネルギー玉を吸い上げる！
-    if (spec.energy > 0) {
-      this.spawnOrbs(r.x, r.y, r.layer, core, 2, Math.round(spec.energy * 0.5), spec.fxColor)
+    if (gainEnergy > 0) {
+      const partial = Math.round(gainEnergy * 0.5)
+      this.spawnOrbs(r.x, r.y, r.layer, core, 2, partial, spec.fxColor)
       onEvent({
         pattern: spec.pattern,
         roomName: spec.name,
         raiderName: r.name,
         defeated: false,
-        energy: Math.round(spec.energy * 0.5),
-        gold: spec.gold,
+        energy: partial,
+        gold: gainGold,
         message: `${r.name}に「${spec.name}」発動：${spec.actionText}`,
       })
     }
@@ -452,5 +535,6 @@ export class RaiderSystem {
     this.reset()
     this.orbGeo.dispose()
     this.burstGeo.dispose()
+    this.sparkGeo.dispose()
   }
 }

@@ -108,6 +108,12 @@ body,
   text-overflow: ellipsis;
 }
 
+#policy-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
 #layer-bar,
 #ctrl-bar {
   display: grid;
@@ -115,6 +121,7 @@ body,
   gap: 5px;
 }
 
+#policy-bar button,
 #layer-bar button,
 #ctrl-bar button {
   appearance: none;
@@ -122,11 +129,23 @@ body,
   color: #f4ead6;
   border: 2px solid #6b5542;
   border-radius: 5px;
-  padding: 6px 4px;
+  padding: 5px 4px;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+#policy-bar button {
+  font-size: 11px;
+  padding: 4px 2px;
+  color: #dfd0b8;
+}
+
+#policy-bar button.active {
+  background: #5b3a78;
+  border-color: #d8a6ff;
+  color: #fff6ff;
 }
 
 #layer-bar button.active {
@@ -146,6 +165,7 @@ body,
   color: #cbbba0;
 }
 
+#policy-bar button:active,
 #layer-bar button:active,
 #ctrl-bar button:active {
   transform: translateY(1px);

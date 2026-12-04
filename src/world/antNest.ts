@@ -12,13 +12,73 @@ export type ChamberKind =
   | 'shop'
   | 'onsen'
   | 'mushroom'
+  | 'slime'
   | 'treasury'
   | 'trap'
+  | 'lava'
   | 'crystal'
   | 'altar'
+  | 'boss'
   | 'core'
 
-export type HarvestPattern = 'physical' | 'poison' | 'magic' | 'lure' | 'drain' | 'soothe' | 'trade' | 'none'
+export type HarvestPattern =
+  | 'physical'
+  | 'burn'
+  | 'poison'
+  | 'dissolve'
+  | 'magic'
+  | 'lure'
+  | 'drain'
+  | 'soothe'
+  | 'trade'
+  | 'boss'
+  | 'none'
+
+export type DungeonPolicy = 'balanced' | 'traps' | 'arcane' | 'hosp'
+
+export interface PolicySpec {
+  label: string
+  desc: string
+  boostPatterns: HarvestPattern[]
+  frontShallow: ChamberKind[]
+  frontDeep: ChamberKind[]
+  backPool: ChamberKind[]
+}
+
+export const POLICY_SPEC: Record<DungeonPolicy, PolicySpec> = {
+  balanced: {
+    label: 'バランス',
+    desc: '全パターンをバランスよく拡張',
+    boostPatterns: [],
+    frontShallow: ['inn', 'shop', 'onsen', 'mushroom', 'slime', 'trap'],
+    frontDeep: ['trap', 'lava', 'mushroom', 'slime', 'treasury', 'altar', 'crystal', 'boss'],
+    backPool: ['altar', 'crystal', 'lava', 'slime', 'trap', 'boss', 'treasury'],
+  },
+  traps: {
+    label: '罠・溶岩',
+    desc: '物理罠・溶岩・守護者で素早く撃退（+20%）',
+    boostPatterns: ['physical', 'burn', 'boss', 'lure'],
+    frontShallow: ['trap', 'treasury', 'lava', 'trap', 'inn'],
+    frontDeep: ['trap', 'lava', 'boss', 'treasury', 'trap', 'lava'],
+    backPool: ['lava', 'boss', 'trap', 'treasury', 'lava', 'crystal'],
+  },
+  arcane: {
+    label: '毒・魔力',
+    desc: '毒胞子・スライム・魔方陣・結晶で高エネルギー回収（+20%）',
+    boostPatterns: ['poison', 'dissolve', 'magic', 'drain'],
+    frontShallow: ['mushroom', 'slime', 'crystal', 'onsen'],
+    frontDeep: ['mushroom', 'slime', 'altar', 'crystal', 'altar', 'crystal'],
+    backPool: ['altar', 'crystal', 'slime', 'mushroom', 'altar', 'crystal'],
+  },
+  hosp: {
+    label: 'おもてなし',
+    desc: '温泉・宿・売店・宝物庫でゴールド＆まどろみ回収（+20%）',
+    boostPatterns: ['soothe', 'trade', 'lure'],
+    frontShallow: ['onsen', 'inn', 'shop', 'onsen', 'treasury'],
+    frontDeep: ['onsen', 'treasury', 'shop', 'inn', 'crystal', 'slime'],
+    backPool: ['onsen', 'treasury', 'crystal', 'altar', 'onsen'],
+  },
+}
 
 export interface ChamberSpec {
   name: string
@@ -37,14 +97,17 @@ export interface ChamberSpec {
 
 export const CHAMBER_SPEC: Record<ChamberKind, ChamberSpec> = {
   entrance: { name: '入口の間', pattern: 'none', dmg: 0, energy: 2, gold: 0, fxColor: '#ffd27a', actionText: '迷宮へ足を踏み入れた' },
-  inn: { name: '地下宿', pattern: 'trade', dmg: 8, energy: 8, gold: 14, fxColor: '#ffbe6b', actionText: '宿で休む間に魔力をそっと搾取' },
-  shop: { name: '迷宮売店', pattern: 'trade', dmg: 6, energy: 6, gold: 18, fxColor: '#ffd24c', actionText: 'ポーション販売で稼ぎを回収' },
-  onsen: { name: 'まどろみ温泉', pattern: 'soothe', dmg: 14, energy: 16, gold: 12, fxColor: '#66f0e6', actionText: '温泉で油断させて魔力を吸収' },
+  inn: { name: '地下宿', pattern: 'trade', dmg: 8, energy: 8, gold: 16, fxColor: '#ffbe6b', actionText: '宿で休む間に魔力をそっと搾取' },
+  shop: { name: '迷宮売店', pattern: 'trade', dmg: 6, energy: 6, gold: 20, fxColor: '#ffd24c', actionText: 'ポーション販売で稼ぎを回収' },
+  onsen: { name: 'まどろみ温泉', pattern: 'soothe', dmg: 14, energy: 16, gold: 14, fxColor: '#66f0e6', actionText: '温泉で油断させて魔力を吸収' },
   mushroom: { name: '毒キノコ畑', pattern: 'poison', dmg: 26, energy: 18, gold: 4, fxColor: '#76f0a8', actionText: '毒胞子で体力をじわじわ削った' },
-  treasury: { name: '誘惑の宝物庫', pattern: 'lure', dmg: 30, energy: 20, gold: 8, fxColor: '#ffd24c', actionText: '宝箱トラップで欲張り侵入者を撃退' },
+  slime: { name: 'スライム沼', pattern: 'dissolve', dmg: 28, energy: 24, gold: 10, fxColor: '#66f06e', actionText: '粘液の沼で装備ごと魔力を溶解回収' },
+  treasury: { name: '誘惑の宝物庫', pattern: 'lure', dmg: 30, energy: 20, gold: 12, fxColor: '#ffd24c', actionText: '宝箱トラップで欲張り侵入者を撃退' },
   trap: { name: '刃とトゲの罠', pattern: 'physical', dmg: 38, energy: 22, gold: 6, fxColor: '#ff665c', actionText: 'トゲと振り子刃で直撃ダメージ' },
-  crystal: { name: '魔力結晶洞', pattern: 'drain', dmg: 24, energy: 28, gold: 6, fxColor: '#7ceeff', actionText: '共鳴クリスタルで魔力を直接吸収' },
-  altar: { name: '召喚の魔方陣', pattern: 'magic', dmg: 34, energy: 26, gold: 8, fxColor: '#c88cff', actionText: '魔方陣の術式で迎撃・魔力変換' },
+  lava: { name: '灼熱の溶岩だまり', pattern: 'burn', dmg: 42, energy: 28, gold: 6, fxColor: '#ff7038', actionText: '噴き上がる溶岩で焼き払い熱エネルギー化' },
+  crystal: { name: '魔力結晶洞', pattern: 'drain', dmg: 24, energy: 30, gold: 6, fxColor: '#7ceeff', actionText: '共鳴クリスタルで魔力を直接吸収' },
+  altar: { name: '召喚の魔方陣', pattern: 'magic', dmg: 34, energy: 28, gold: 8, fxColor: '#c88cff', actionText: '魔方陣の術式で迎撃・魔力変換' },
+  boss: { name: '守護者の間', pattern: 'boss', dmg: 52, energy: 40, gold: 22, fxColor: '#ff486a', actionText: '深層守護者の大剣が一閃・大量エネルギー放出' },
   core: { name: 'ダンジョンコア', pattern: 'magic', dmg: 48, energy: 36, gold: 10, fxColor: '#d8a6ff', actionText: 'コア防衛波で侵入者を返り討ち' },
 }
 
@@ -279,7 +342,7 @@ export class AntLayer {
     }
   }
 
-  expandOne(): Chamber | null {
+  expandOne(policy: DungeonPolicy = 'balanced'): Chamber | null {
     if (this.chambers.length >= 22) return null
 
     let best: { parent: Chamber; x: number; floorY: number; rx: number; ry: number; score: number } | null = null
@@ -321,8 +384,8 @@ export class AntLayer {
 
     if (!best) return null
 
-    const kind = this.pickKindByDepth(best.floorY)
-    const torch = this.rand() < 0.68
+    const kind = this.pickKindByPolicy(best.floorY, policy)
+    const torch = this.rand() < 0.72
     const ch = this.addChamber(best.x, best.floorY, best.rx, best.ry, kind, torch)
 
     const tr = NEST_TUNE.tunnelBranchRMin + this.rand() * NEST_TUNE.tunnelBranchRSpan
@@ -349,24 +412,13 @@ export class AntLayer {
     return ch
   }
 
-  private pickKindByDepth(floorY: number): ChamberKind {
+  private pickKindByPolicy(floorY: number, policy: DungeonPolicy): ChamberKind {
+    const spec = POLICY_SPEC[policy]
     if (this.layerIndex === 1) {
-      if (floorY > -5.5) {
-        const pool: ChamberKind[] = ['onsen', 'altar', 'mushroom', 'treasury']
-        return pool[Math.floor(this.rand() * pool.length)]
-      }
-      const pool: ChamberKind[] = ['altar', 'crystal', 'trap', 'treasury', 'mushroom']
+      const pool = spec.backPool
       return pool[Math.floor(this.rand() * pool.length)]
     }
-    if (floorY > -4.8) {
-      const pool: ChamberKind[] = ['inn', 'shop', 'onsen', 'mushroom', 'trap']
-      return pool[Math.floor(this.rand() * pool.length)]
-    }
-    if (floorY > -9.8) {
-      const pool: ChamberKind[] = ['trap', 'mushroom', 'treasury', 'altar', 'onsen', 'crystal']
-      return pool[Math.floor(this.rand() * pool.length)]
-    }
-    const pool: ChamberKind[] = ['altar', 'crystal', 'trap', 'treasury', 'mushroom']
+    const pool = floorY > -5.6 ? spec.frontShallow : spec.frontDeep
     return pool[Math.floor(this.rand() * pool.length)]
   }
 
@@ -434,24 +486,24 @@ export class AntNest {
     return this.front.tunnels.length + this.back.tunnels.length
   }
 
-  regenerate(newSeed: number) {
+  regenerate(newSeed: number, policy: DungeonPolicy = 'balanced') {
     this.seed = newSeed
     this.rand = makeRng(newSeed)
     this.front.reset(this.rand)
     this.back.reset(this.rand)
     this.nextExpandLayer = 0
-    this.generateInitial()
+    this.generateInitial(policy)
   }
 
-  private generateInitial() {
+  private generateInitial(policy: DungeonPolicy = 'balanced') {
     const entX = (this.rand() - 0.5) * 1.6
     const ent = this.front.addChamber(entX, -2.0, NEST_TUNE.entranceRx, NEST_TUNE.entranceRy, 'entrance', true, false)
     this.front.addTunnel(0, ent.id, entX + (this.rand() - 0.5) * 0.35, 0.35, entX, ent.floorY + 0.45, NEST_TUNE.tunnelMainR)
 
     let cur = ent
     let dir = this.rand() < 0.5 ? -1 : 1
-    // 最初から多彩な撃退・搾取パターンが揃うように配置！
-    const frontKinds: ChamberKind[] = ['inn', 'trap', 'mushroom', 'treasury', 'onsen', 'altar']
+    // 最初から溶岩・スライム沼・結晶洞・罠・温泉・魔方陣が揃うように配置！
+    const frontKinds: ChamberKind[] = ['inn', 'trap', 'slime', 'crystal', 'lava', 'treasury']
     for (let i = 0; i < frontKinds.length; i++) {
       const rx = NEST_TUNE.spineRxMin + this.rand() * NEST_TUNE.spineRxSpan
       const ry = NEST_TUNE.spineRyMin + this.rand() * NEST_TUNE.spineRySpan
@@ -475,12 +527,12 @@ export class AntNest {
       cur = next
     }
 
-    for (let i = 0; i < 4; i++) this.front.expandOne()
+    for (let i = 0; i < 4; i++) this.front.expandOne(policy)
 
-    // 奥の層（Layer 1）：連絡口の裏から広がる秘密の深層ダンジョン＋巨大コア広間
+    // 奥の層（Layer 1）：連絡口の裏から広がる秘密の深層ダンジョン＋守護者の間＋巨大コア広間
     const portalHosts = this.front.chambers.filter((c) => c.hasPortal)
     const backAnchors: Chamber[] = []
-    const backStarterKinds: ChamberKind[] = ['onsen', 'altar', 'crystal']
+    const backStarterKinds: ChamberKind[] = ['onsen', 'altar', 'boss']
     portalHosts.forEach((host, idx) => {
       const rx = NEST_TUNE.spineRxMin + this.rand() * 0.45
       const ry = NEST_TUNE.spineRyMin + this.rand() * 0.3
@@ -518,24 +570,24 @@ export class AntNest {
         const shift = (a.x > 0 ? -1 : 1) * (2.6 + this.rand() * 0.8)
         const mx = Math.max(-NEST_W / 2 + 1.8, Math.min(NEST_W / 2 - 1.8, (a.x + b.x) * 0.5 + shift))
         const my = (a.floorY + b.floorY) * 0.5
-        const relay = this.back.addChamber(mx, my, 1.4, 1.18, 'trap', true, false)
+        const relay = this.back.addChamber(mx, my, 1.4, 1.18, 'lava', true, false)
         this.back.addTunnel(a.id, relay.id, a.x, a.floorY + 0.28, relay.x, relay.floorY + 0.28, NEST_TUNE.tunnelMainR)
         this.back.addTunnel(relay.id, b.id, relay.x, relay.floorY + 0.28, b.x, b.floorY + 0.28, NEST_TUNE.tunnelMainR)
       } else {
         this.back.addTunnel(a.id, b.id, a.x, a.floorY + 0.28, b.x, b.floorY + 0.28, NEST_TUNE.tunnelMainR)
       }
     }
-    for (let i = 0; i < 4; i++) this.back.expandOne()
+    for (let i = 0; i < 4; i++) this.back.expandOne(policy)
 
     this.version++
   }
 
-  expandOne(layerIdx?: 0 | 1): Chamber | null {
+  expandOne(layerIdx?: 0 | 1, policy: DungeonPolicy = 'balanced'): Chamber | null {
     const target = layerIdx ?? this.nextExpandLayer
-    let ch = this.layers[target].expandOne()
+    let ch = this.layers[target].expandOne(policy)
     if (!ch && layerIdx === undefined) {
       const other: 0 | 1 = target === 0 ? 1 : 0
-      ch = this.layers[other].expandOne()
+      ch = this.layers[other].expandOne(policy)
     }
     if (layerIdx === undefined) this.nextExpandLayer = this.nextExpandLayer === 0 ? 1 : 0
     if (ch) this.version++
