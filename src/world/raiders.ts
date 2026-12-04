@@ -1,10 +1,7 @@
-import * as THREE from 'three'
-import { psx } from './psx'
 import {
   AntNest,
   CHAMBER_LEVEL_MUL,
   CHAMBER_SPEC,
-  NEST_D,
   POLICY_SPEC,
   grantChamberXp,
   sampleTunnelCurve,
@@ -12,18 +9,14 @@ import {
   type DungeonPolicy,
   type HarvestPattern,
 } from './antNest'
-import type { LayerView } from './antNestMesh'
-import {
-  RAIDER_ROLE_SPEC,
-  buildRaiderVisual,
-  disposeRaiderVisual,
-  type RaiderRole,
-  type RaiderVisual,
-} from './characters'
+import { RAIDER_ROLE_SPEC, type RaiderRole } from './sprites2d'
 
 /**
- * 侵入者（4 種の小さめ 3D ピクセルキャラ）→ 部屋ごとの 10 パターン仕掛けで被弾・のけぞり →
- * 倒れて消滅しながら輝く「エネルギー玉（EnergyOrb）」＆浮遊ポップアップに変換されるシステム。
+ * 純 2D 侵入者＆撃退ポイント化シミュレーション（Three.js 非依存・超軽量）。
+ *
+ * - 4 種のドット絵侵入者（騎士・盗賊・魔導士・探検家）が地表アリ塚から降りて迷宮を巡回
+ * - 10 パターンの部屋仕掛けで被弾フラッシュ＆のけぞり → HP 0 でばったり倒れてエネルギー玉＆火花に変換
+ * - 稼働・撃退で部屋が Lv.1 → Lv.2 → Lv.3 へ自動ランクアップ
  */
 
 interface Waypoint {
@@ -47,52 +40,49 @@ export interface Raider {
   stayTimer: number
   speed: number
   phase: number
-  visual: RaiderVisual
   hitFlash: number
-  /** > 0 の間は倒れ演出中（終了後に消滅） */
+  /** > 0 の間は倒れ演出中（0.52s 後に消滅） */
   dyingTimer: number
 }
 
-interface EnergyOrb {
+export interface EnergyOrb {
   x: number
   y: number
-  z: number
+  px: number
+  py: number
   vx: number
   vy: number
   tx: number
   ty: number
-  tz: number
   age: number
   energy: number
-  mesh: THREE.Mesh
+  color: string
   layer: 0 | 1
 }
 
-interface BurstFx {
+export interface BurstFx {
   x: number
   y: number
-  z: number
   age: number
   maxAge: number
-  mesh: THREE.Mesh
+  color: string
   layer: 0 | 1
 }
 
-interface SparkFx {
+export interface SparkFx {
   x: number
   y: number
-  z: number
   vx: number
   vy: number
   age: number
   maxAge: number
-  mesh: THREE.Mesh
+  color: string
+  layer: 0 | 1
 }
 
 export interface PopupHint {
   x: number
   y: number
-  z: number
   layer: 0 | 1
   text: string
   color: string
@@ -112,22 +102,14 @@ export interface HarvestEvent {
   popups: PopupHint[]
 }
 
-const FLASH_COLOR = new THREE.Color('#fff4e0')
-const DIE_COLOR = new THREE.Color('#d8a6ff')
-const TMP_COLOR = new THREE.Color()
-
 export class RaiderSystem {
-  readonly group = new THREE.Group()
-  private readonly frontGroup = new THREE.Group()
-  private readonly backGroup = new THREE.Group()
-
   readonly raiders: Raider[] = []
-  private readonly orbs: EnergyOrb[] = []
-  private readonly bursts: BurstFx[] = []
-  private readonly sparks: SparkFx[] = []
+  readonly orbs: EnergyOrb[] = []
+  readonly bursts: BurstFx[] = []
+  readonly sparks: SparkFx[] = []
 
   private nextId = 1
-  private spawnTimer = 1.1
+  private spawnTimer = 1.0
   private rng = 4242
 
   totalDefeated = 0
@@ -148,44 +130,17 @@ export class RaiderSystem {
     none: 0,
   }
 
-  private readonly orbGeo = new THREE.OctahedronGeometry(0.115, 0)
-  private readonly burstGeo = new THREE.RingGeometry(0.14, 0.34, 8)
-  private readonly sparkGeo = new THREE.BoxGeometry(0.065, 0.065, 0.065)
-
-  constructor() {
-    this.group.add(this.backGroup)
-    this.group.add(this.frontGroup)
-  }
-
   private rand() {
     this.rng = (Math.imul(this.rng, 1664525) + 1013904223) >>> 0
     return this.rng / 4294967296
   }
 
-  setLayerView(view: LayerView) {
-    this.frontGroup.visible = view === 'front'
-    this.backGroup.visible = true
-  }
-
   reset() {
-    for (const r of this.raiders) disposeRaiderVisual(r.visual)
-    for (const o of this.orbs) {
-      o.mesh.removeFromParent()
-      ;(o.mesh.material as THREE.Material).dispose()
-    }
-    for (const b of this.bursts) {
-      b.mesh.removeFromParent()
-      ;(b.mesh.material as THREE.Material).dispose()
-    }
-    for (const s of this.sparks) {
-      s.mesh.removeFromParent()
-      ;(s.mesh.material as THREE.Material).dispose()
-    }
     this.raiders.length = 0
     this.orbs.length = 0
     this.bursts.length = 0
     this.sparks.length = 0
-    this.spawnTimer = 0.9
+    this.spawnTimer = 0.8
   }
 
   spawnRaider(nest: AntNest) {
@@ -194,8 +149,6 @@ export class RaiderSystem {
     const roles: RaiderRole[] = ['knight', 'rogue', 'mage', 'explorer']
     const role = roles[Math.floor(this.rand() * roles.length)]
     const spec = RAIDER_ROLE_SPEC[role]
-    const visual = buildRaiderVisual(role)
-    const z = NEST_D * 0.62
     const raider: Raider = {
       id: this.nextId++,
       name: `${spec.label}#${this.nextId - 1}`,
@@ -206,7 +159,7 @@ export class RaiderSystem {
       hp: spec.hp,
       maxHp: spec.hp,
       x: ent.x,
-      y: 0.42,
+      y: 0.45,
       facing: 1,
       waypoints: [
         { x: ent.x, y: ent.floorY + 0.55 },
@@ -215,72 +168,49 @@ export class RaiderSystem {
       stayTimer: 0.35,
       speed: spec.speed,
       phase: this.nextId * 1.9,
-      visual,
       hitFlash: 0,
       dyingTimer: 0,
     }
-    visual.root.position.set(raider.x, raider.y, z)
-    this.frontGroup.add(visual.root)
     this.raiders.push(raider)
   }
 
   private spawnBurst(x: number, y: number, layer: 0 | 1, color: string) {
-    const z = layer === 0 ? NEST_D * 0.66 : -NEST_D * 0.34
-    const mat = psx(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, side: THREE.DoubleSide }))
-    const mesh = new THREE.Mesh(this.burstGeo, mat)
-    mesh.position.set(x, y + 0.3, z)
-    mesh.userData.noShadow = true
-    ;(layer === 0 ? this.frontGroup : this.backGroup).add(mesh)
-    this.bursts.push({ x, y: y + 0.3, z, age: 0, maxAge: 0.55, mesh, layer })
+    this.bursts.push({ x, y: y + 0.32, age: 0, maxAge: 0.52, color, layer })
   }
 
   private spawnSparks(x: number, y: number, layer: 0 | 1, color: string, count: number) {
-    const z = layer === 0 ? NEST_D * 0.68 : -NEST_D * 0.32
-    const target = layer === 0 ? this.frontGroup : this.backGroup
     for (let i = 0; i < count; i++) {
-      const mat = psx(new THREE.MeshBasicMaterial({ color }))
-      const mesh = new THREE.Mesh(this.sparkGeo, mat)
-      mesh.position.set(x, y + 0.34, z)
-      mesh.userData.noShadow = true
-      target.add(mesh)
       const ang = (i / count) * Math.PI * 2 + this.rand() * 0.7
-      const spd = 1.2 + this.rand() * 1.4
+      const spd = 1.2 + this.rand() * 1.5
       this.sparks.push({
         x,
         y: y + 0.34,
-        z,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd + 0.9,
         age: 0,
-        maxAge: 0.42 + this.rand() * 0.2,
-        mesh,
+        maxAge: 0.42 + this.rand() * 0.22,
+        color,
+        layer,
       })
     }
   }
 
   private spawnOrbs(x: number, y: number, layer: 0 | 1, core: Chamber, count: number, totalEnergy: number, color: string) {
-    const z = layer === 0 ? NEST_D * 0.68 : -NEST_D * 0.32
-    const tz = -NEST_D * 0.5
     const perOrb = Math.max(1, Math.round(totalEnergy / count))
     for (let i = 0; i < count; i++) {
-      const mat = psx(new THREE.MeshBasicMaterial({ color }))
-      const mesh = new THREE.Mesh(this.orbGeo, mat)
-      mesh.position.set(x, y + 0.35, z)
-      mesh.userData.noShadow = true
-      ;(layer === 0 ? this.frontGroup : this.backGroup).add(mesh)
       const ang = (i / count) * Math.PI * 2 + this.rand() * 0.6
       this.orbs.push({
         x,
         y: y + 0.35,
-        z,
+        px: x,
+        py: y + 0.35,
         vx: Math.cos(ang) * (1.2 + this.rand() * 0.9),
-        vy: Math.sin(ang) * (1.1 + this.rand() * 0.8) + 0.8,
+        vy: Math.sin(ang) * (1.1 + this.rand() * 0.8) + 0.85,
         tx: core.x,
-        ty: core.floorY + 1.0,
-        tz,
+        ty: core.floorY + 0.95,
         age: 0,
         energy: perOrb,
-        mesh,
+        color,
         layer,
       })
     }
@@ -288,7 +218,6 @@ export class RaiderSystem {
 
   update(
     dt: number,
-    t: number,
     nest: AntNest,
     policy: DungeonPolicy,
     highQuality: boolean,
@@ -300,41 +229,22 @@ export class RaiderSystem {
     const aliveCount = this.raiders.filter((r) => r.dyingTimer <= 0).length
     if (this.spawnTimer <= 0 && aliveCount < 4) {
       this.spawnRaider(nest)
-      this.spawnTimer = 2.6 + this.rand() * 1.8
+      this.spawnTimer = 2.5 + this.rand() * 1.8
     }
 
-    // 2. 侵入者の移動・被弾のけぞり・倒れ消滅・部屋ギミック発動
+    // 2. 侵入者の移動・被弾フラッシュ・倒れ消滅・部屋ギミック発動
     const core = nest.coreChamber()
     for (let i = this.raiders.length - 1; i >= 0; i--) {
       const r = this.raiders[i]
-      const z = r.layer === 0 ? NEST_D * 0.62 : -NEST_D * 0.38
-
-      // 倒れアニメーション中（ばったり倒れて紫に光りながら消滅）
       if (r.dyingTimer > 0) {
         r.dyingTimer -= dt
-        const p = 1 - Math.max(0, r.dyingTimer / 0.48)
-        r.visual.bodyGroup.rotation.z = -r.facing * Math.min(1.48, p * 2.2)
-        const s = Math.max(0.05, 1 - p * 0.85)
-        r.visual.bodyGroup.scale.set(r.facing * s, s, s)
-        r.visual.root.position.set(r.x, r.y + Math.sin(p * Math.PI) * 0.16, z)
-        r.visual.hpBar.visible = false
-        for (const m of r.visual.flashMaterials) {
-          m.color.copy(DIE_COLOR)
-        }
         if (r.dyingTimer <= 0) {
-          disposeRaiderVisual(r.visual)
           this.raiders.splice(i, 1)
         }
         continue
       }
 
-      if (r.hitFlash > 0) {
-        r.hitFlash = Math.max(0, r.hitFlash - dt * 3.4)
-        for (let mi = 0; mi < r.visual.flashMaterials.length; mi++) {
-          TMP_COLOR.setHex(r.visual.baseColors[mi]).lerp(FLASH_COLOR, r.hitFlash)
-          r.visual.flashMaterials[mi].color.copy(TMP_COLOR)
-        }
-      }
+      if (r.hitFlash > 0) r.hitFlash = Math.max(0, r.hitFlash - dt * 3.4)
 
       if (r.waypoints.length > 0) {
         const wp = r.waypoints[0]
@@ -356,7 +266,7 @@ export class RaiderSystem {
         if (r.stayTimer <= 0) {
           const alive = this.triggerRoomGimmick(r, nest, core, policy, highQuality, onEvent)
           if (!alive) {
-            r.dyingTimer = 0.48
+            r.dyingTimer = 0.52
             continue
           }
           this.pickNextRoom(r, nest)
@@ -364,22 +274,14 @@ export class RaiderSystem {
       } else {
         this.pickNextRoom(r, nest)
       }
-
-      const walkBob = r.waypoints.length > 0 ? Math.abs(Math.sin(t * 11 + r.phase)) * 0.075 : 0
-      const hitHop = r.hitFlash > 0 ? Math.sin(r.hitFlash * Math.PI) * 0.16 : 0
-      r.visual.root.position.set(r.x, r.y + walkBob + hitHop, z)
-      r.visual.bodyGroup.scale.set(r.facing, 1, 1)
-      r.visual.bodyGroup.rotation.z = r.hitFlash > 0 ? -r.facing * r.hitFlash * 0.35 : 0
-
-      const hpRatio = Math.max(0.01, r.hp / r.maxHp)
-      r.visual.hpBar.scale.x = hpRatio
-      r.visual.hpBar.position.x = -(1 - hpRatio) * 0.19
     }
 
     // 3. エネルギー玉がダンジョンコアへ吸い込まれるアニメーション
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const o = this.orbs[i]
       o.age += dt
+      o.px = o.x
+      o.py = o.y
       const pull = Math.min(18, 4.5 + o.age * 16)
       const dx = o.tx - o.x
       const dy = o.ty - o.y
@@ -390,47 +292,30 @@ export class RaiderSystem {
       o.vy *= Math.max(0, 1 - dt * 2.4)
       o.x += o.vx * dt
       o.y += o.vy * dt
-      o.mesh.position.set(o.x, o.y, o.z)
-      o.mesh.rotation.y = t * 5 + i
       if (dist < 0.45 || o.age > 3.2) {
         this.totalEnergy += o.energy
         onOrbAbsorbed?.()
-        o.mesh.removeFromParent()
-        ;(o.mesh.material as THREE.Material).dispose()
         this.orbs.splice(i, 1)
       }
     }
 
-    // 4. ギミック発動リングエフェクト
+    // 4. 衝撃リング
     for (let i = this.bursts.length - 1; i >= 0; i--) {
       const b = this.bursts[i]
       b.age += dt
-      const p = b.age / b.maxAge
-      if (p >= 1) {
-        b.mesh.removeFromParent()
-        ;(b.mesh.material as THREE.Material).dispose()
-        this.bursts.splice(i, 1)
-      } else {
-        b.mesh.scale.setScalar(0.6 + p * 2.1)
-        ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.92
-      }
+      if (b.age >= b.maxAge) this.bursts.splice(i, 1)
     }
 
-    // 5. 火花・飛沫パーティクル
+    // 5. 火花・飛沫
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const s = this.sparks[i]
       s.age += dt
-      const p = s.age / s.maxAge
-      if (p >= 1) {
-        s.mesh.removeFromParent()
-        ;(s.mesh.material as THREE.Material).dispose()
+      if (s.age >= s.maxAge) {
         this.sparks.splice(i, 1)
       } else {
         s.vy -= 4.2 * dt
         s.x += s.vx * dt
         s.y += s.vy * dt
-        s.mesh.position.set(s.x, s.y, s.z)
-        s.mesh.scale.setScalar(1 - p * 0.85)
       }
     }
   }
@@ -466,19 +351,17 @@ export class RaiderSystem {
     this.patternCounts[spec.pattern]++
     this.totalGold += gainGold
     this.spawnBurst(r.x, r.y, r.layer, spec.fxColor)
-    this.spawnSparks(r.x, r.y, r.layer, spec.fxColor, highQuality ? 5 : 2)
+    this.spawnSparks(r.x, r.y, r.layer, spec.fxColor, highQuality ? 6 : 2)
 
     const defeated = r.hp <= 0
     const leveledUp = grantChamberXp(ch, defeated ? 2 : 1, defeated)
     if (leveledUp) this.totalLevelUps++
 
-    const z = r.layer === 0 ? NEST_D * 0.72 : -NEST_D * 0.28
     const popups: PopupHint[] = []
     if (leveledUp) {
       popups.push({
         x: ch.x,
-        y: ch.floorY + ch.ry * 0.85,
-        z,
+        y: ch.floorY + ch.ry * 0.88,
         layer: r.layer,
         text: `${spec.name} Lv.${ch.level}!`,
         color: '#ffe27a',
@@ -491,12 +374,11 @@ export class RaiderSystem {
       const bonus = Math.round((roleSpec.reward + gainEnergy) * (boosted ? 1.15 : 1.0))
       this.totalGold += roleSpec.goldDrop
       this.totalDefeated++
-      this.spawnOrbs(r.x, r.y, r.layer, core, 5, bonus, '#d8a6ff')
-      this.spawnSparks(r.x, r.y, r.layer, '#d8a6ff', highQuality ? 8 : 3)
+      this.spawnOrbs(r.x, r.y, r.layer, core, 5, bonus, '#e4b2ff')
+      this.spawnSparks(r.x, r.y, r.layer, '#e4b2ff', highQuality ? 9 : 3)
       popups.push({
         x: r.x,
         y: r.y + 0.85,
-        z,
         layer: r.layer,
         text: `撃破 +${bonus}E`,
         color: '#e6b8ff',
@@ -524,7 +406,6 @@ export class RaiderSystem {
     popups.push({
       x: r.x,
       y: r.y + 0.78,
-      z,
       layer: r.layer,
       text: dmg > 0 ? `-${dmg} / +${partial}E` : `+${partial}E +${gainGold}G`,
       color: spec.fxColor,
@@ -566,8 +447,6 @@ export class RaiderSystem {
         r.layer = otherIdx
         r.chamberId = best.id
         r.visited.add(`${otherIdx}:${best.id}`)
-        r.visual.root.removeFromParent()
-        ;(otherIdx === 0 ? this.frontGroup : this.backGroup).add(r.visual.root)
         r.x = best.x
         r.y = best.floorY + 0.04
         r.stayTimer = 0.8
@@ -590,12 +469,5 @@ export class RaiderSystem {
     r.waypoints = sampleTunnelCurve(pick.tunnel, pick.reverse, 7)
     r.waypoints.push({ x: pick.chamber.x, y: pick.chamber.floorY + 0.04 })
     r.stayTimer = 0.85
-  }
-
-  dispose() {
-    this.reset()
-    this.orbGeo.dispose()
-    this.burstGeo.dispose()
-    this.sparkGeo.dispose()
   }
 }
