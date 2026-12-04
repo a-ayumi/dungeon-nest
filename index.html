@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>DUNGEON NEST — 2層アリの巣ジオラマ</title>
+    <title>DUNGEON NEST — 地下アリの巣迷宮ジオラマ</title>
   </head>
   <body>
     <div id="app">
@@ -11,17 +11,16 @@
         <canvas id="canvas"></canvas>
       </div>
       <header id="hud-top">
-        <div class="stat"><span class="k">表</span><strong id="v-front">0</strong></div>
-        <div class="stat"><span class="k">奥</span><strong id="v-back">0</strong></div>
-        <div class="stat"><span class="k">通路</span><strong id="v-tunnels">0</strong></div>
-        <div class="stat"><span class="k">SEED</span><strong id="v-seed">2026</strong></div>
+        <div class="stat"><span class="k">ENERGY</span><strong id="v-energy">0</strong></div>
+        <div class="stat"><span class="k">撃退</span><strong id="v-defeated">0</strong></div>
+        <div class="stat"><span class="k">G</span><strong id="v-gold">0</strong></div>
+        <div class="stat"><span class="k">部屋</span><strong id="v-chambers">0</strong></div>
       </header>
       <footer id="hud-bot">
-        <div id="log-line">地下 2 層のアリの巣が広がっています…</div>
-        <div id="slice-bar" role="group" aria-label="断面層">
-          <button data-slice="front" class="active">手前層</button>
-          <button data-slice="split">縦割り</button>
-          <button data-slice="back">奥の層</button>
+        <div id="log-line">侵入者が迷宮へ入ってきました…</div>
+        <div id="layer-bar" role="group" aria-label="表示層">
+          <button data-layer="front" class="active">手前層</button>
+          <button data-layer="back">奥の層</button>
           <button id="btn-zoom">アップ</button>
         </div>
         <div id="ctrl-bar">

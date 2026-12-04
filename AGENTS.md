@@ -19,14 +19,15 @@
 ## 構成（どこに何があるか）
 - `docs/PLAN.md` — 方針・段階表・決まったこと・測った数
 - `docs/kit/` — PULSAR から引き継いだゲーム作り知恵袋（進め方・見た目・コード見本）
-- `src/main.ts` — スマホ片手プレイ基本の描画ループ・全体/アップ・＋掘る・ランダム生成・上下スクロール＆立体首振り＆ピンチズーム・デバッグ入口 `window.__dungeon`
-- `src/world/World.ts` — 地下アリの巣特化版の世界統括・自動掘削・動的松明/コアライト
-- `src/world/antNest.ts` — ランダム有機アリの巣ジェネレーター（連続 SDF＋Smooth-Min 合成、平らな床＋丸いドーム天井の小部屋、くねくね曲がる 2 次ベジェ細トンネル）
-- `src/world/antNestMesh.ts` — Marching Squares による 3D 立体断面メッシュ（うねる 6 地層＋土粒＋穴ふち AO リム・3D 押し出し内壁・奥壁・アリ塚・木の根っこ・小石/鉱石・小部屋ミニチュア）
+- `src/main.ts` — スマホ片手プレイ基本の描画ループ・手前層/奥の層/アップ切替・＋掘る・ランダム生成・上下スクロール＆立体首振り＆ピンチズーム・デバッグ入口 `window.__dungeon`
+- `src/world/World.ts` — 2 層地下アリの巣の世界統括・侵入者システム連動・エネルギー蓄積による自動拡張（`ENERGY_TO_EXPAND`）・動的松明/コアライト
+- `src/world/antNest.ts` — ランダム有機 2 層アリの巣ジェネレーター（連続 SDF＋Smooth-Min 合成、浅い短通路・連結部屋、7 種の撃退/搾取パターンを定義した `CHAMBER_SPEC`、`sampleTunnelCurve`）
+- `src/world/antNestMesh.ts` — Marching Squares による 3D 立体断面メッシュ（うねる 6 地層＋穴ふち AO リム・鍾乳石・石畳・苔・入口梁＆ランタン・振り子刃・毒胞子・回転魔方陣・ミミック風宝箱・石門ポータル）
+- `src/world/raiders.ts` — ランタン持ちフード侵入者（戦士・盗賊・魔導士）の通路/ポータル巡回、部屋ごとの 7 パターン撃退/搾取演出（`BurstFx`）、コアへ飛ぶエネルギー玉（`EnergyOrb`）
 - `src/world/diorama.ts` — PULSAR 移植の低解像度ピクセル・ジオラマ（短辺 320px・縦長スマホ幅保証フィット・1 ドット格子スナップ・深度輪郭・16 段減色）
 - `src/world/psx.ts` / `fx.ts` / `textures.ts` / `fxprops.ts` / `flora.ts` / `eras.ts` — PULSAR から移植した表現・木・城モジュール（地上合体時に使用）
 - `src/world/surface.ts` / `dungeonGrid.ts` / `dungeonMesh.ts` / `workers.ts` — （保留中）地上合体・キャラ再設計時の参考として保持
-- `tools/test/verify.py` — Playwright によるスマホ縦画面（390×844）基本のエラー検査・6 枚撮影
+- `tools/test/verify.py` — Playwright によるスマホ縦画面（390×844）基本のエラー検査・102 秒早送り計測・5 枚撮影
 
 ## ルール
 - **デザインはすべてオリジナル**。実在のゲーム・漫画・キャラ・ロゴ・UI・効果音を再現しない。仕組みの面白さと技法だけ取り入れる
@@ -42,9 +43,10 @@
 - 色・大きさ・速さ・収支バランスなどの数値は名前をつけて定数にまとめ、調整が 1 行ですむようにする
 
 ## デバッグの入口
-- `window.__dungeon`：`.world` / `.state()` / `.setView('all'|'zoom')` / `.setCamera(azDeg, elDeg, zoom, y)` / `.regenerate(seed)` / `.dig(n)` / `.step(dt, n)`
+- `window.__dungeon`：`.world` / `.state()` / `.setLayer('front'|'back')` / `.setView('all'|'zoom')` / `.setCamera(azDeg, elDeg, zoom, y)` / `.regenerate(seed)` / `.dig(n)` / `.step(dt, n)`
 - `world.update(dt)` を描画なしで回せば早送りできる
 
 ## しくみ（機能ごとに 1〜3 行。足したら書く）
-- **ランダム有機アリの巣（SDF＋Marching Squares）**：グリッドの四角部屋を廃止し、2 次ベジェの細い斜めトンネルと大小ランダムな楕円ドーム小部屋を Smooth-Min で溶け込ませて 3D 押し出し断面を生成
-- **土と地層の質感**：レンガ模様を外し、うねる 6 地層＋土の粒むら＋穴のふちに沿った濃い土リム＋枝分かれする木の根っこ・小石・深層鉱石で本物のアリの巣断面を表現
+- **ランダム有機 2 層アリの巣（SDF＋Marching Squares）**：手前層＋奥の層を石門ポータルで接続し、浅い短通路・連結部屋・大小のドーム小部屋を Smooth-Min で溶け込ませて 3D 押し出し断面を生成
+- **土と地層の質感＆地下ディテール**：うねる 6 地層＋穴ふち AO リムに加え、天井鍾乳石・石畳・苔・入口梁＆吊りランタン・各部屋の稼働ギミック（振り子刃・毒胞子・回転魔方陣・ミミック風宝箱）で迷宮密度を強化
+- **侵入者→多彩な撃退／搾取→エネルギー循環**：侵入者が通路とポータルを辿って深層へ進み、各部屋の仕掛け（物理・毒・魔方陣・誘惑・吸収・温泉・商業の 7 パターン）で撃退/搾取されるとエネルギー玉がコアへ飛び、`ENERGY_TO_EXPAND` ごとに迷宮が自動拡張する

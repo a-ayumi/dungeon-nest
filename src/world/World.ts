@@ -1,22 +1,32 @@
 import * as THREE from 'three'
 import { fxU } from './fx'
 import { DioramaLook } from './diorama'
-import { AntNest, CHAMBER_NAME, NEST_H } from './antNest'
-import { AntNestMesh, type SliceMode } from './antNestMesh'
+import { AntNest, CHAMBER_SPEC, NEST_H, type HarvestPattern } from './antNest'
+import { AntNestMesh, type LayerView } from './antNestMesh'
+import { RaiderSystem } from './raiders'
 
 /**
- * 地下アリの巣特化版の World（2 層スライス：手前層 / 縦割り / 奥の層）。
+ * 地下ダンジョン統括クラス：
+ * - 2 層アリの巣（手前層 / 奥の層・縦割りなし）
+ * - 侵入者 → 多彩な部屋の仕掛けで撃退／搾取 → エネルギー玉がコアへ吸い込まれる → 貯まったエネルギーで自動拡張！
  */
+
+/** 自動で 1 部屋掘り広がるのに必要なエネルギー */
+export const ENERGY_TO_EXPAND = 75
 
 export interface WorldSnapshot {
   time: number
   seed: number
+  energy: number
+  gold: number
+  defeated: number
+  activeRaiders: number
   frontChambers: number
   backChambers: number
   chambers: number
   tunnels: number
-  sliceMode: SliceMode
-  autoDig: boolean
+  layerView: LayerView
+  patternCounts: Record<HarvestPattern, number>
   lastLog: string
   highQuality: boolean
 }
@@ -29,14 +39,14 @@ export class World {
   readonly diorama = new DioramaLook()
   readonly nest = new AntNest(2026)
   readonly nestMesh = new AntNestMesh()
+  readonly raiders = new RaiderSystem()
 
   private readonly torchLights: THREE.PointLight[] = []
   private lightTimer = 0
-  private digTimer = 6.5
+  private spentEnergy = 0
 
   simTime = 0
-  autoDig = true
-  lastLog = '地下 2 層のアリの巣が広がっています（縦割りで奥の層を覗けます）'
+  lastLog = '侵入者が迷宮へ入ってきました…罠や仕掛けでエネルギーを集めよう！'
 
   highQuality = true
   camZoom = 1.0
@@ -59,6 +69,7 @@ export class World {
     this.scene.add(this.fillLight.target)
 
     this.scene.add(this.nestMesh.group)
+    this.scene.add(this.raiders.group)
 
     for (let i = 0; i < 6; i++) {
       const pl = new THREE.PointLight(0xffb24c, 0, 7.5, 1.5)
@@ -67,41 +78,47 @@ export class World {
     }
 
     this.nestMesh.sync(this.nest)
+    this.raiders.setLayerView('front')
+    this.raiders.spawnRaider(this.nest)
     this.updateTorchLights(0)
   }
 
-  setSliceMode(mode: SliceMode) {
-    this.nestMesh.setSliceMode(mode)
+  get energy() {
+    return Math.max(0, this.raiders.totalEnergy - this.spentEnergy)
+  }
+
+  setLayerView(view: LayerView) {
+    this.nestMesh.setLayerView(view)
+    this.raiders.setLayerView(view)
     this.updateTorchLights(this.simTime)
-    const labels: Record<SliceMode, string> = {
-      front: '手前層を表示中（奥壁のアーチから奥の層へ続いています）',
-      split: '縦割り表示：左＝奥の層 / 右＝手前層',
-      back: '奥の層を表示中（手前層を割って奥の迷宮を覗いています）',
-    }
-    this.lastLog = labels[mode]
+    this.lastLog =
+      view === 'front'
+        ? '手前層を表示中（奥壁のアーチから奥の層へ続いています）'
+        : '奥の層を表示中（最深部のダンジョンコアがエネルギーを集めています）'
   }
 
   regenerate(seed?: number) {
     const nextSeed = seed ?? ((this.nest.seed * 1103515245 + 12345) >>> 0) % 999999
     this.nest.regenerate(nextSeed)
     this.nestMesh.sync(this.nest)
+    this.raiders.reset()
+    this.raiders.spawnRaider(this.nest)
     this.updateTorchLights(this.simTime)
-    this.digTimer = 6.5
-    this.lastLog = `新しい 2 層アリの巣を生成（#${nextSeed}・表${this.nest.front.chambers.length} / 奥${this.nest.back.chambers.length}部屋）`
+    this.lastLog = `新しい迷宮を生成（#${nextSeed}・表${this.nest.front.chambers.length} / 奥${this.nest.back.chambers.length}部屋）`
   }
 
-  digOnce(): boolean {
+  digOnce(forceLayer?: 0 | 1): boolean {
     const targetLayer: 0 | 1 | undefined =
-      this.nestMesh.sliceMode === 'front' ? 0 : this.nestMesh.sliceMode === 'back' ? 1 : undefined
+      forceLayer ?? (this.nestMesh.layerView === 'front' ? 0 : 1)
     const ch = this.nest.expandOne(targetLayer)
     if (!ch) {
-      this.lastLog = '両層ともいっぱいです（ランダムで新しい巣を作れます）'
+      this.lastLog = '両層ともいっぱいです（ランダムで新しい迷宮を作れます）'
       return false
     }
     this.nestMesh.sync(this.nest)
     this.updateTorchLights(this.simTime)
     const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
-    this.lastLog = `${layerLabel}に「${CHAMBER_NAME[ch.kind]}」が広がりました！（計 ${this.nest.totalChambers()} 部屋）`
+    this.lastLog = `エネルギーで${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」を拡張！（計 ${this.nest.totalChambers()} 部屋）`
     return true
   }
 
@@ -115,11 +132,18 @@ export class World {
     this.simTime += stepDt
     fxU.uTime.value = this.simTime
 
-    if (this.autoDig) {
-      this.digTimer -= stepDt
-      if (this.digTimer <= 0) {
-        this.digTimer = 7.0
-        this.digOnce()
+    this.raiders.update(stepDt, this.simTime, this.nest, (ev) => {
+      this.lastLog = ev.message
+    })
+
+    // 侵入者を倒して得たエネルギーが貯まると、自動で新しい部屋が掘り広がる！
+    if (this.energy >= ENERGY_TO_EXPAND) {
+      const ch = this.nest.expandOne()
+      if (ch) {
+        this.spentEnergy += ENERGY_TO_EXPAND
+        this.nestMesh.sync(this.nest)
+        const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
+        this.lastLog = `集めたエネルギーで${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」が自動拡張！`
       }
     }
 
@@ -135,12 +159,8 @@ export class World {
 
   private updateTorchLights(t: number) {
     const maxLights = this.highQuality ? 6 : 2
-    const mode = this.nestMesh.sliceMode
-    const spots = this.nestMesh.torchSpots.filter((s) => {
-      if (mode === 'front') return s.layer === 0
-      if (mode === 'back') return s.layer === 1
-      return s.x < 0 ? s.layer === 1 : s.layer === 0
-    })
+    const wantLayer: 0 | 1 = this.nestMesh.layerView === 'front' ? 0 : 1
+    const spots = this.nestMesh.torchSpots.filter((s) => s.layer === wantLayer)
     spots.sort((a, b) => {
       const da = (a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.y) ** 2
       const db = (b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.y) ** 2
@@ -182,18 +202,23 @@ export class World {
     return {
       time: Math.round(this.simTime * 10) / 10,
       seed: this.nest.seed,
+      energy: this.energy,
+      gold: this.raiders.totalGold,
+      defeated: this.raiders.totalDefeated,
+      activeRaiders: this.raiders.raiders.length,
       frontChambers: this.nest.front.chambers.length,
       backChambers: this.nest.back.chambers.length,
       chambers: this.nest.totalChambers(),
       tunnels: this.nest.totalTunnels(),
-      sliceMode: this.nestMesh.sliceMode,
-      autoDig: this.autoDig,
+      layerView: this.nestMesh.layerView,
+      patternCounts: { ...this.raiders.patternCounts },
       lastLog: this.lastLog,
       highQuality: this.highQuality,
     }
   }
 
   dispose() {
+    this.raiders.dispose()
     this.nestMesh.dispose()
     this.diorama.dispose()
   }

@@ -1,15 +1,9 @@
 /**
- * ランダム有機「アリの巣」ダンジョンジェネレーター（2 層スライス＋浅い短通路＋部屋連結対応）。
- *
- * - 手前層（layer 0）と奥の層（layer 1）の 2 層構造（縦に割って奥の層を覗ける！）
- * - 通路は「浅い角度・短い距離」で部屋どうしを繋ぐ
- * - 隣り合う部屋どうしが直接くっついて連なる（複合広間）ことも許容し、密度の高いアリの巣を作る
- * - 手前層と奥の層は「奥行き連絡口（Portal）」で繋がる
+ * ランダム有機「アリの巣」ダンジョンジェネレーター（2 層構造＋浅い短通路＋部屋連結＋多彩な撃退パターン定義）。
  */
 
 export const NEST_W = 13.0
 export const NEST_H = 16.0
-/** 1 層あたりの奥行き厚み（2 層合わせて NEST_D * 2） */
 export const NEST_D = 1.9
 
 export type ChamberKind =
@@ -21,7 +15,38 @@ export type ChamberKind =
   | 'treasury'
   | 'trap'
   | 'crystal'
+  | 'altar'
   | 'core'
+
+export type HarvestPattern = 'physical' | 'poison' | 'magic' | 'lure' | 'drain' | 'soothe' | 'trade' | 'none'
+
+export interface ChamberSpec {
+  name: string
+  pattern: HarvestPattern
+  /** 侵入者へのダメージ（0 = 戦闘なしのおもてなし搾取） */
+  dmg: number
+  /** 部屋を通過・滞在した時に吸い取るエネルギー */
+  energy: number
+  /** 部屋を通過・滞在した時に稼ぐゴールド */
+  gold: number
+  /** エフェクト色 */
+  fxColor: string
+  /** 撃退・搾取ログの動詞 */
+  actionText: string
+}
+
+export const CHAMBER_SPEC: Record<ChamberKind, ChamberSpec> = {
+  entrance: { name: '入口の間', pattern: 'none', dmg: 0, energy: 2, gold: 0, fxColor: '#ffd27a', actionText: '迷宮へ足を踏み入れた' },
+  inn: { name: '地下宿', pattern: 'trade', dmg: 8, energy: 8, gold: 14, fxColor: '#ffbe6b', actionText: '宿で休む間に魔力をそっと搾取' },
+  shop: { name: '迷宮売店', pattern: 'trade', dmg: 6, energy: 6, gold: 18, fxColor: '#ffd24c', actionText: 'ポーション販売で稼ぎを回収' },
+  onsen: { name: 'まどろみ温泉', pattern: 'soothe', dmg: 14, energy: 16, gold: 12, fxColor: '#66f0e6', actionText: '温泉で油断させて魔力を吸収' },
+  mushroom: { name: '毒キノコ畑', pattern: 'poison', dmg: 26, energy: 18, gold: 4, fxColor: '#76f0a8', actionText: '毒胞子で体力をじわじわ削った' },
+  treasury: { name: '誘惑の宝物庫', pattern: 'lure', dmg: 30, energy: 20, gold: 8, fxColor: '#ffd24c', actionText: '宝箱トラップで欲張り侵入者を撃退' },
+  trap: { name: '刃とトゲの罠', pattern: 'physical', dmg: 38, energy: 22, gold: 6, fxColor: '#ff665c', actionText: 'トゲと振り子刃で直撃ダメージ' },
+  crystal: { name: '魔力結晶洞', pattern: 'drain', dmg: 24, energy: 28, gold: 6, fxColor: '#7ceeff', actionText: '共鳴クリスタルで魔力を直接吸収' },
+  altar: { name: '召喚の魔方陣', pattern: 'magic', dmg: 34, energy: 26, gold: 8, fxColor: '#c88cff', actionText: '魔方陣の術式で迎撃・魔力変換' },
+  core: { name: 'ダンジョンコア', pattern: 'magic', dmg: 48, energy: 36, gold: 10, fxColor: '#d8a6ff', actionText: 'コア防衛波で侵入者を返り討ち' },
+}
 
 export interface Chamber {
   id: number
@@ -32,7 +57,6 @@ export interface Chamber {
   ry: number
   kind: ChamberKind
   torch: boolean
-  /** 奥の層（または手前層）へ抜ける奥行き連絡口があるか */
   hasPortal: boolean
   seed: number
 }
@@ -49,19 +73,6 @@ export interface Tunnel {
   r: number
 }
 
-export const CHAMBER_NAME: Record<ChamberKind, string> = {
-  entrance: '入口の間',
-  inn: '地下宿',
-  shop: '売店',
-  onsen: '地下温泉',
-  mushroom: 'キノコ畑',
-  treasury: '宝物庫',
-  trap: '罠の巣穴',
-  crystal: '結晶洞',
-  core: 'ダンジョンコア',
-}
-
-/** 部屋・通路・角度の調整定数（ここだけ変えれば全体のバランスが 1 行で変わる） */
 export const NEST_TUNE = {
   entranceRx: 1.45,
   entranceRy: 1.18,
@@ -75,18 +86,14 @@ export const NEST_TUNE = {
   branchRxSpan: 0.62,
   branchRyMin: 1.1,
   branchRySpan: 0.36,
-  /** 通路の半径（細くキュッと絞る） */
   tunnelMainR: 0.18,
   tunnelBranchRMin: 0.15,
   tunnelBranchRSpan: 0.04,
   tunnelShortcutR: 0.14,
-  /** 浅い角度の短い通路：水平から最大 ±24°、距離 1.8〜3.0 */
-  maxSlopeRad: 0.42, // 約 24°
+  maxSlopeRad: 0.42,
   branchDistMin: 1.85,
   branchDistSpan: 1.25,
-  /** 部屋どうしの重なり許容（0.76 未満だけ禁止 → 隣り合う部屋が自然にくっついて連なる！） */
   minCenterRatio: 0.76,
-  /** トンネルと部屋のつなぎ目の丸み */
   sminChamber: 0.2,
   sminTunnel: 0.14,
 } as const
@@ -143,7 +150,20 @@ interface PolyTunnel {
   maxY: number
 }
 
-/** 1 層分（手前層 or 奥の層）のアリの巣 */
+/** 2 次ベジェ曲線上の点列を返す（侵入者がトンネルに沿って歩くため） */
+export function sampleTunnelCurve(t: Tunnel, reverse: boolean, steps = 8): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = []
+  for (let i = 0; i <= steps; i++) {
+    const u = reverse ? 1 - i / steps : i / steps
+    const inv = 1 - u
+    out.push({
+      x: inv * inv * t.x0 + 2 * inv * u * t.cx + u * u * t.x1,
+      y: inv * inv * t.y0 + 2 * inv * u * t.cy + u * u * t.y1 - 0.16,
+    })
+  }
+  return out
+}
+
 export class AntLayer {
   readonly chambers: Chamber[] = []
   readonly tunnels: Tunnel[] = []
@@ -161,6 +181,25 @@ export class AntLayer {
     this.tunnels.length = 0
     this.polyTunnels.length = 0
     this.nextId = 1
+  }
+
+  chamberById(id: number): Chamber | undefined {
+    return this.chambers.find((c) => c.id === id)
+  }
+
+  /** 指定部屋からトンネルで繋がっている隣接部屋一覧 */
+  neighborsOf(chamberId: number): { chamber: Chamber; tunnel: Tunnel; reverse: boolean }[] {
+    const res: { chamber: Chamber; tunnel: Tunnel; reverse: boolean }[] = []
+    for (const t of this.tunnels) {
+      if (t.fromId === chamberId && t.toId > 0) {
+        const ch = this.chamberById(t.toId)
+        if (ch) res.push({ chamber: ch, tunnel: t, reverse: false })
+      } else if (t.toId === chamberId && t.fromId > 0) {
+        const ch = this.chamberById(t.fromId)
+        if (ch) res.push({ chamber: ch, tunnel: t, reverse: true })
+      }
+    }
+    return res
   }
 
   addChamber(
@@ -196,7 +235,6 @@ export class AntLayer {
     const len = Math.hypot(dx, dy) || 1
     const nx = -dy / len
     const ny = dx / len
-    // 短い通路なので曲げ幅も控えめにしてスッキリした浅いスロープにする
     const bend = (this.rand() - 0.5) * Math.min(0.65, len * 0.24)
     const t: Tunnel = {
       fromId,
@@ -241,10 +279,6 @@ export class AntLayer {
     }
   }
 
-  /**
-   * 既存の部屋から「浅い角度・短い距離」で新しい部屋を 1 つ掘り広げる。
-   * 部屋と部屋が直接くっついて連なるのも OK！
-   */
   expandOne(): Chamber | null {
     if (this.chambers.length >= 22) return null
 
@@ -252,12 +286,10 @@ export class AntLayer {
 
     for (let tries = 0; tries < 240; tries++) {
       const parent = this.chambers[Math.floor(this.rand() * this.chambers.length)]
-      // 左右方向へ「浅い角度（±24°）」で短く伸ばす
       const dir = this.rand() < 0.5 ? 1 : -1
       const slope = (this.rand() - 0.56) * 2 * NEST_TUNE.maxSlopeRad
       const rx = NEST_TUNE.branchRxMin + this.rand() * NEST_TUNE.branchRxSpan
       const ry = NEST_TUNE.branchRyMin + this.rand() * NEST_TUNE.branchRySpan
-      // 部屋どうしがくっついたり、短い通路で繋がる距離（中心間距離 = 半径和の 0.85〜1.35 倍）
       const baseSpan = (parent.rx + rx) * (0.85 + this.rand() * 0.52)
       const dist = Math.max(NEST_TUNE.branchDistMin, Math.min(baseSpan, NEST_TUNE.branchDistMin + NEST_TUNE.branchDistSpan + 0.8))
 
@@ -267,7 +299,6 @@ export class AntLayer {
       if (nx - rx < -NEST_W / 2 + 0.4 || nx + rx > NEST_W / 2 - 0.4) continue
       if (ny + ry > -0.9 || ny < -NEST_H + 0.65) continue
 
-      // 部屋と部屋が直接くっつくのは OK（中心が深く重なりすぎるのだけ防ぐ）
       let tooDeep = false
       let minRatio = Infinity
       for (const other of this.chambers) {
@@ -282,7 +313,6 @@ export class AntLayer {
       }
       if (tooDeep) continue
 
-      // ほどよく近接（くっつく〜短い通路）している候補を高評価
       const score = (minRatio < 1.35 ? 2.0 : 1.0) + minRatio * 0.4 + this.rand() * 0.9
       if (!best || score > best.score) {
         best = { parent, x: nx, floorY: ny, rx, ry, score }
@@ -292,14 +322,12 @@ export class AntLayer {
     if (!best) return null
 
     const kind = this.pickKindByDepth(best.floorY)
-    const torch = this.rand() < 0.65
+    const torch = this.rand() < 0.68
     const ch = this.addChamber(best.x, best.floorY, best.rx, best.ry, kind, torch)
 
-    // 部屋どうしが少し離れているときは細い短通路で繋ぐ（すでにくっついていれば不要でも軽く繋いで確実に開通）
     const tr = NEST_TUNE.tunnelBranchRMin + this.rand() * NEST_TUNE.tunnelBranchRSpan
     this.addTunnel(best.parent.id, ch.id, best.parent.x, best.parent.floorY + 0.28, ch.x, ch.floorY + 0.28, tr)
 
-    // すぐ近くに別の部屋があれば浅い角度の短い抜け道で繋ぐ
     if (this.rand() < 0.45) {
       let nearest: Chamber | null = null
       let bestD = 3.8
@@ -308,7 +336,6 @@ export class AntLayer {
         const dx = Math.abs(o.x - ch.x)
         const dy = Math.abs(o.floorY - ch.floorY)
         const d = Math.hypot(dx, dy)
-        // 角度が浅い（傾き 0.65 以下）近隣だけ結ぶ
         if (d < bestD && dy / Math.max(0.4, dx) < 0.65) {
           bestD = d
           nearest = o
@@ -324,27 +351,25 @@ export class AntLayer {
 
   private pickKindByDepth(floorY: number): ChamberKind {
     if (this.layerIndex === 1) {
-      // 奥の層は秘密の温泉・宝物庫・結晶洞・キノコ畑が多め
       if (floorY > -5.5) {
-        const pool: ChamberKind[] = ['onsen', 'inn', 'mushroom', 'shop']
+        const pool: ChamberKind[] = ['onsen', 'altar', 'mushroom', 'treasury']
         return pool[Math.floor(this.rand() * pool.length)]
       }
-      const pool: ChamberKind[] = ['treasury', 'crystal', 'onsen', 'trap', 'mushroom']
+      const pool: ChamberKind[] = ['altar', 'crystal', 'trap', 'treasury', 'mushroom']
       return pool[Math.floor(this.rand() * pool.length)]
     }
     if (floorY > -4.8) {
-      const pool: ChamberKind[] = ['inn', 'shop', 'onsen', 'mushroom']
+      const pool: ChamberKind[] = ['inn', 'shop', 'onsen', 'mushroom', 'trap']
       return pool[Math.floor(this.rand() * pool.length)]
     }
     if (floorY > -9.8) {
-      const pool: ChamberKind[] = ['mushroom', 'treasury', 'trap', 'onsen', 'crystal']
+      const pool: ChamberKind[] = ['trap', 'mushroom', 'treasury', 'altar', 'onsen', 'crystal']
       return pool[Math.floor(this.rand() * pool.length)]
     }
-    const pool: ChamberKind[] = ['crystal', 'treasury', 'trap', 'mushroom']
+    const pool: ChamberKind[] = ['altar', 'crystal', 'trap', 'treasury', 'mushroom']
     return pool[Math.floor(this.rand() * pool.length)]
   }
 
-  /** 連続 SDF（負 = 掘られた穴、正 = 土壁） */
   sampleField(x: number, y: number): number {
     let d = 999
 
@@ -376,7 +401,6 @@ export class AntLayer {
   }
 }
 
-/** 手前層（0）＋奥の層（1）の 2 層をまとめて管理するアリの巣 */
 export class AntNest {
   seed: number
   private rand: () => number
@@ -398,6 +422,10 @@ export class AntNest {
     return this.layers[1]
   }
 
+  coreChamber(): Chamber {
+    return this.back.chambers.find((c) => c.kind === 'core') ?? this.back.chambers[0] ?? this.front.chambers[0]
+  }
+
   totalChambers() {
     return this.front.chambers.length + this.back.chambers.length
   }
@@ -416,19 +444,17 @@ export class AntNest {
   }
 
   private generateInitial() {
-    // --- 1. 手前層（Layer 0）：緩い段差で横に連なりながら下へ降りるアリの巣 ---
     const entX = (this.rand() - 0.5) * 1.6
     const ent = this.front.addChamber(entX, -2.0, NEST_TUNE.entranceRx, NEST_TUNE.entranceRy, 'entrance', true, false)
     this.front.addTunnel(0, ent.id, entX + (this.rand() - 0.5) * 0.35, 0.35, entX, ent.floorY + 0.45, NEST_TUNE.tunnelMainR)
 
-    // 浅い角度の短い階段状スロープで 5 段（左右に短く振りながら緩やかに降りる）
     let cur = ent
     let dir = this.rand() < 0.5 ? -1 : 1
-    const frontKinds: ChamberKind[] = ['inn', 'shop', 'mushroom', 'treasury', 'onsen', 'trap']
+    // 最初から多彩な撃退・搾取パターンが揃うように配置！
+    const frontKinds: ChamberKind[] = ['inn', 'trap', 'mushroom', 'treasury', 'onsen', 'altar']
     for (let i = 0; i < frontKinds.length; i++) {
       const rx = NEST_TUNE.spineRxMin + this.rand() * NEST_TUNE.spineRxSpan
       const ry = NEST_TUNE.spineRyMin + this.rand() * NEST_TUNE.spineRySpan
-      // 横へ短く移動しつつ、Y は浅い角度で 1.4〜1.9 だけ下がる
       let nx = cur.x + dir * (2.4 + this.rand() * 1.2)
       const margin = rx + 0.5
       if (nx < -NEST_W / 2 + margin) {
@@ -449,13 +475,12 @@ export class AntNest {
       cur = next
     }
 
-    // 手前層に横連結の枝部屋を 4 つ追加
     for (let i = 0; i < 4; i++) this.front.expandOne()
 
-    // --- 2. 奥の層（Layer 1）：手前層の連絡口（Portal）の裏から広がる秘密の奥ダンジョン！ ---
+    // 奥の層（Layer 1）：連絡口の裏から広がる秘密の深層ダンジョン＋巨大コア広間
     const portalHosts = this.front.chambers.filter((c) => c.hasPortal)
     const backAnchors: Chamber[] = []
-    const backStarterKinds: ChamberKind[] = ['onsen', 'treasury', 'crystal']
+    const backStarterKinds: ChamberKind[] = ['onsen', 'altar', 'crystal']
     portalHosts.forEach((host, idx) => {
       const rx = NEST_TUNE.spineRxMin + this.rand() * 0.45
       const ry = NEST_TUNE.spineRyMin + this.rand() * 0.3
@@ -471,13 +496,11 @@ export class AntNest {
       backAnchors.push(ch)
     })
 
-    // 奥の層の最深部に巨大な「ダンジョンコア広間」を配置し、最寄りの奥部屋から浅い短通路で繋ぐ
     const coreX = (this.rand() - 0.5) * 4.2
     const coreY = -13.6 + (this.rand() - 0.5) * 0.7
     const core = this.back.addChamber(coreX, coreY, NEST_TUNE.coreRx, NEST_TUNE.coreRy, 'core', true, false)
     if (backAnchors.length) {
       const last = backAnchors[backAnchors.length - 1]
-      // 中継部屋を 1 つ挟んで浅い角度の短い通路にする
       const midX = (last.x + core.x) * 0.5 + (this.rand() < 0.5 ? -1.4 : 1.4)
       const clampedMidX = Math.max(-NEST_W / 2 + 1.9, Math.min(NEST_W / 2 - 1.9, midX))
       const midY = (last.floorY + core.floorY) * 0.5
@@ -486,7 +509,6 @@ export class AntNest {
       this.back.addTunnel(mid.id, core.id, mid.x, mid.floorY + 0.28, core.x, core.floorY + 0.28, NEST_TUNE.tunnelMainR)
     }
 
-    // 奥の層のアンカーどうしは、急な縦穴にならないよう左右にずれた中継部屋を挟んで浅い角度で結ぶ
     for (let i = 0; i < backAnchors.length - 1; i++) {
       const a = backAnchors[i]
       const b = backAnchors[i + 1]
@@ -496,7 +518,7 @@ export class AntNest {
         const shift = (a.x > 0 ? -1 : 1) * (2.6 + this.rand() * 0.8)
         const mx = Math.max(-NEST_W / 2 + 1.8, Math.min(NEST_W / 2 - 1.8, (a.x + b.x) * 0.5 + shift))
         const my = (a.floorY + b.floorY) * 0.5
-        const relay = this.back.addChamber(mx, my, 1.4, 1.18, 'mushroom', true, false)
+        const relay = this.back.addChamber(mx, my, 1.4, 1.18, 'trap', true, false)
         this.back.addTunnel(a.id, relay.id, a.x, a.floorY + 0.28, relay.x, relay.floorY + 0.28, NEST_TUNE.tunnelMainR)
         this.back.addTunnel(relay.id, b.id, relay.x, relay.floorY + 0.28, b.x, b.floorY + 0.28, NEST_TUNE.tunnelMainR)
       } else {
@@ -508,7 +530,6 @@ export class AntNest {
     this.version++
   }
 
-  /** 手前層・奥の層を交互に（または指定層を）1 部屋掘り広げる */
   expandOne(layerIdx?: 0 | 1): Chamber | null {
     const target = layerIdx ?? this.nextExpandLayer
     let ch = this.layers[target].expandOne()

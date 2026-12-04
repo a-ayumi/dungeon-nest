@@ -80,6 +80,10 @@ body,
   font-size: 13px;
 }
 
+#v-energy {
+  color: #d8a6ff;
+}
+
 #hud-bot {
   position: fixed;
   bottom: max(8px, env(safe-area-inset-bottom));
@@ -104,19 +108,14 @@ body,
   text-overflow: ellipsis;
 }
 
-#slice-bar {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr 0.9fr;
-  gap: 5px;
-}
-
+#layer-bar,
 #ctrl-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr 0.85fr;
+  grid-template-columns: 1fr 1fr 0.9fr;
   gap: 5px;
 }
 
-#slice-bar button,
+#layer-bar button,
 #ctrl-bar button {
   appearance: none;
   background: rgba(34, 27, 22, 0.9);
@@ -130,7 +129,7 @@ body,
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
 }
 
-#slice-bar button.active {
+#layer-bar button.active {
   background: #3d6370;
   border-color: #9be8ff;
   color: #f0fcff;
@@ -147,7 +146,7 @@ body,
   color: #cbbba0;
 }
 
-#slice-bar button:active,
+#layer-bar button:active,
 #ctrl-bar button:active {
   transform: translateY(1px);
 }

@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import './style.css'
 import { World } from './world/World'
 import { NEST_H } from './world/antNest'
-import type { SliceMode } from './world/antNestMesh'
+import type { LayerView } from './world/antNestMesh'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
@@ -31,28 +31,25 @@ world.diorama.setAngles(targetAz, targetEl)
 world.camTarget.set(0, targetY, 0)
 world.camZoom = targetZoom
 
-const sliceBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#slice-bar button[data-slice]'))
+const layerBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#layer-bar button[data-layer]'))
 const btnZoom = document.getElementById('btn-zoom')!
 const btnDig = document.getElementById('btn-dig')!
 const btnRegen = document.getElementById('btn-regen')!
 const btnQual = document.getElementById('btn-qual')!
-const elFront = document.getElementById('v-front')!
-const elBack = document.getElementById('v-back')!
-const elTunnels = document.getElementById('v-tunnels')!
-const elSeed = document.getElementById('v-seed')!
+const elEnergy = document.getElementById('v-energy')!
+const elDefeated = document.getElementById('v-defeated')!
+const elGold = document.getElementById('v-gold')!
+const elChambers = document.getElementById('v-chambers')!
 const elLog = document.getElementById('log-line')!
 
-function applySlice(mode: SliceMode) {
-  world.setSliceMode(mode)
-  sliceBtns.forEach((b) => b.classList.toggle('active', b.dataset.slice === mode))
-  // 縦割りモードは少し斜めに振ると「縦に割れた段差と奥行き」が最高にカッコよく見える！
-  if (mode === 'split') targetAz = THREE.MathUtils.degToRad(-20)
-  else targetAz = THREE.MathUtils.degToRad(10)
+function applyLayer(view: LayerView) {
+  world.setLayerView(view)
+  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === view))
   syncHud()
 }
 
-sliceBtns.forEach((btn) => {
-  btn.addEventListener('click', () => applySlice(btn.dataset.slice as SliceMode))
+layerBtns.forEach((btn) => {
+  btn.addEventListener('click', () => applyLayer(btn.dataset.layer as LayerView))
 })
 
 btnZoom.addEventListener('click', () => {
@@ -112,7 +109,7 @@ canvas.addEventListener('pointermove', (e) => {
     return
   }
 
-  targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-38), THREE.MathUtils.degToRad(38))
+  targetAz = THREE.MathUtils.clamp(targetAz - dx * 0.006, THREE.MathUtils.degToRad(-36), THREE.MathUtils.degToRad(36))
   targetY = THREE.MathUtils.clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.5, -1.2)
 })
 
@@ -135,20 +132,18 @@ canvas.addEventListener(
 
 function syncHud() {
   const s = world.snapshot()
-  elFront.textContent = String(s.frontChambers)
-  elBack.textContent = String(s.backChambers)
-  elTunnels.textContent = String(s.tunnels)
-  elSeed.textContent = String(s.seed)
+  elEnergy.textContent = String(s.energy)
+  elDefeated.textContent = String(s.defeated)
+  elGold.textContent = String(s.gold)
+  elChambers.textContent = `${s.frontChambers}+${s.backChambers}`
   elLog.textContent = s.lastLog
 }
 
-// デバッグ入口
 const api = {
   world,
   state: () => world.snapshot(),
-  setSlice: (mode: SliceMode) => {
-    applySlice(mode)
-    world.diorama.setAngles(targetAz, targetEl)
+  setLayer: (view: LayerView) => {
+    applyLayer(view)
     world.render(renderer, 0.016)
   },
   setCamera: (azDeg: number, elDeg: number, zoom = 1.0, y = -NEST_H * 0.49) => {
@@ -202,7 +197,7 @@ function loop(now: number) {
   world.render(renderer, rawDt)
 
   hudT += rawDt
-  if (hudT >= 0.25) {
+  if (hudT >= 0.2) {
     hudT = 0
     syncHud()
   }
