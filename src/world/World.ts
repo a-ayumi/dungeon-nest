@@ -10,13 +10,13 @@ import {
   type HarvestPattern,
 } from './antNest'
 import { AntNestMesh, type LayerView } from './antNestMesh'
-import { RaiderSystem } from './raiders'
+import { RaiderSystem, type PopupHint } from './raiders'
 
 /**
  * 地下ダンジョン統括クラス：
  * - 2 層アリの巣（手前層 / 奥の層・縦割りなし）
  * - 方針切替（バランス / 罠・溶岩 / 毒・魔力 / おもてなし）で拡張される部屋と回収ボーナスを誘導
- * - 侵入者 → 10 パターンの部屋の仕掛けで撃退／搾取 → 火花＆エネルギー玉がコアへ吸い込まれ鼓動 → 自動拡張！
+ * - 侵入者（4 種の小さめ 3D ピクセルキャラ）→ 10 パターンの仕掛けで被弾・倒れ → 浮遊ポップアップ＆エネルギー玉がコアへ吸い込まれ自動拡張！
  */
 
 /** 自動で 1 部屋掘り広がるのに必要なエネルギー */
@@ -29,6 +29,7 @@ export interface WorldSnapshot {
   energy: number
   gold: number
   defeated: number
+  levelUps: number
   activeRaiders: number
   frontChambers: number
   backChambers: number
@@ -51,6 +52,7 @@ export class World {
   readonly raiders = new RaiderSystem()
 
   private readonly torchLights: THREE.PointLight[] = []
+  private readonly pendingPopups: PopupHint[] = []
   private lightTimer = 0
   private spentEnergy = 0
 
@@ -97,6 +99,11 @@ export class World {
     return Math.max(0, this.raiders.totalEnergy - this.spentEnergy)
   }
 
+  drainPopups(): PopupHint[] {
+    if (!this.pendingPopups.length) return []
+    return this.pendingPopups.splice(0, this.pendingPopups.length)
+  }
+
   setPolicy(policy: DungeonPolicy) {
     this.policy = policy
     const spec = POLICY_SPEC[policy]
@@ -118,6 +125,7 @@ export class World {
     this.nest.regenerate(nextSeed, this.policy)
     this.nestMesh.sync(this.nest)
     this.raiders.reset()
+    this.pendingPopups.length = 0
     this.raiders.spawnRaider(this.nest)
     this.updateTorchLights(this.simTime)
     this.lastLog = `新しい迷宮を生成（#${nextSeed}・方針：${POLICY_SPEC[this.policy].label}）`
@@ -156,6 +164,10 @@ export class World {
       this.highQuality,
       (ev) => {
         this.lastLog = ev.message
+        for (const p of ev.popups) {
+          this.pendingPopups.push(p)
+          if (this.pendingPopups.length > 14) this.pendingPopups.shift()
+        }
       },
       () => {
         this.nestMesh.pulseCore(0.75)
@@ -234,6 +246,7 @@ export class World {
       energy: this.energy,
       gold: this.raiders.totalGold,
       defeated: this.raiders.totalDefeated,
+      levelUps: this.raiders.totalLevelUps,
       activeRaiders: this.raiders.raiders.length,
       frontChambers: this.nest.front.chambers.length,
       backChambers: this.nest.back.chambers.length,

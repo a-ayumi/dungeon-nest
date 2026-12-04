@@ -10,12 +10,14 @@ import {
   type Chamber,
   type ChamberKind,
 } from './antNest'
+import { buildTinyResident } from './characters'
 
 /**
  * 地下ダンジョン品質強化版の 2 層アリの巣メッシュ（縦割り廃止・手前層 / 奥の層のシンプル切替）。
  *
  * - 天井の鍾乳石・つらら・浅層の木の支え梁・苔・吊りランタン・燃えるかがり火で洞窟密度を大幅アップ
- * - 部屋ごとの固有ギミック（揺れる振り子刃・毒胞子パーティクル・光る魔方陣・ミミック風宝箱・湯気温泉・上下クリスタル・巨大コア）
+ * - 部屋ごとの固有ギミック（揺れる振り子刃・溶岩だまり・スライム沼・毒胞子・光る魔方陣・ミミック宝箱・守護者の間・巨大コア）
+ * - 極小の番人キャラ＆熟練ランク星（Lv.2 / Lv.3）表示
  */
 
 export type LayerView = 'front' | 'back'
@@ -76,8 +78,11 @@ export class AntNestMesh {
   private readonly frontGroup = new THREE.Group()
   private readonly backGroup = new THREE.Group()
   private readonly shellGroup = new THREE.Group()
+  private readonly rankFrontGroup = new THREE.Group()
+  private readonly rankBackGroup = new THREE.Group()
 
   private lastVersion = -1
+  private lastRankSig = ''
   layerView: LayerView = 'front'
 
   torchSpots: TorchSpot[] = []
@@ -93,6 +98,7 @@ export class AntNestMesh {
   private lavaBubbles: THREE.Object3D[] = []
   private slimeBubbles: THREE.Object3D[] = []
   private bossBlades: THREE.Object3D[] = []
+  private residents: THREE.Object3D[] = []
   corePulse = 0
 
   private readonly soilMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
@@ -136,11 +142,14 @@ export class AntNestMesh {
   private readonly mushStem = psx(new THREE.MeshLambertMaterial({ color: '#eee5d0', flatShading: true }))
   private readonly portalVoidMat = psx(new THREE.MeshBasicMaterial({ color: '#141018' }))
   private readonly portalGlowMat = psx(new THREE.MeshBasicMaterial({ color: '#a87dff' }))
+  private readonly rankStarGeo = new THREE.OctahedronGeometry(0.08, 0)
 
   constructor() {
     this.group.add(this.shellGroup)
     this.group.add(this.backGroup)
+    this.group.add(this.rankBackGroup)
     this.group.add(this.frontGroup)
+    this.group.add(this.rankFrontGroup)
   }
 
   pulseCore(amount = 1.0) {
@@ -150,14 +159,48 @@ export class AntNestMesh {
   setLayerView(view: LayerView) {
     this.layerView = view
     this.frontGroup.visible = view === 'front'
+    this.rankFrontGroup.visible = view === 'front'
     this.backGroup.visible = true
+    this.rankBackGroup.visible = true
   }
 
   sync(nest: AntNest) {
-    if (nest.version === this.lastVersion) return
-    this.rebuild(nest)
-    this.lastVersion = nest.version
-    this.setLayerView(this.layerView)
+    if (nest.version !== this.lastVersion) {
+      this.rebuild(nest)
+      this.lastVersion = nest.version
+      this.lastRankSig = ''
+      this.setLayerView(this.layerView)
+    }
+    this.syncRanks(nest)
+  }
+
+  /** ランクアップした部屋の上に小さな金色ダイヤ星だけ軽量更新（SDF再構築なし） */
+  private syncRanks(nest: AntNest) {
+    let sig = ''
+    for (const layer of nest.layers) {
+      for (const ch of layer.chambers) {
+        if (ch.level > 1) sig += `${layer.layerIndex}:${ch.id}:${ch.level};`
+      }
+    }
+    if (sig === this.lastRankSig) return
+    this.lastRankSig = sig
+    this.rankFrontGroup.clear()
+    this.rankBackGroup.clear()
+    for (const layer of nest.layers) {
+      const target = layer.layerIndex === 0 ? this.rankFrontGroup : this.rankBackGroup
+      const z = layer.layerIndex === 0 ? NEST_D * 0.72 : -NEST_D * 0.28
+      for (const ch of layer.chambers) {
+        if (ch.level <= 1) continue
+        const stars = ch.level - 1
+        for (let i = 0; i < stars; i++) {
+          const st = new THREE.Mesh(this.rankStarGeo, this.oreGoldMat)
+          const ox = (i - (stars - 1) * 0.5) * 0.22
+          st.position.set(ch.x + ox, ch.floorY + ch.ry * 0.86, z)
+          st.userData.noShadow = true
+          target.add(st)
+        }
+      }
+    }
   }
 
   private clearGroup(g: THREE.Group) {
@@ -187,6 +230,7 @@ export class AntNestMesh {
     this.lavaBubbles = []
     this.slimeBubbles = []
     this.bossBlades = []
+    this.residents = []
 
     this.buildLayer(nest.front, 0, NEST_D, 1.0, this.frontGroup)
     this.buildLayer(nest.back, -NEST_D, 0, 0.9, this.backGroup)
@@ -931,6 +975,27 @@ export class AntNestMesh {
         break
       }
     }
+
+    // 部屋に棲む極小の番人キャラ（主役のジオラマを邪魔しない小さめシルエット）
+    if (kind === 'slime' || kind === 'altar' || kind === 'boss' || kind === 'shop' || kind === 'inn') {
+      const rKind =
+        kind === 'slime'
+          ? 'slime'
+          : kind === 'altar'
+            ? 'wisp'
+            : kind === 'boss'
+              ? 'sentry'
+              : 'keeper'
+      const res = buildTinyResident(rKind)
+      const rx = kind === 'boss' ? -0.44 : kind === 'shop' ? 0.42 : kind === 'slime' ? 0.34 : 0.46
+      const ry = kind === 'slime' ? 0.22 : 0.04
+      res.position.set(rx, ry, backZ + 0.22)
+      res.userData.baseY = ry
+      res.userData.phase = ch.seed * 0.017
+      res.userData.rKind = rKind
+      g.add(res)
+      this.residents.push(res)
+    }
   }
 
   update(t: number, dt = 0.016) {
@@ -999,11 +1064,33 @@ export class AntNestMesh {
       bw.position.y = 0.76 + Math.sin(t * 2.4 + bw.userData.phase) * 0.09
       bw.rotation.z = Math.sin(t * 1.6 + bw.userData.phase) * 0.18
     }
+    for (const res of this.residents) {
+      const ph = res.userData.phase as number
+      const by = res.userData.baseY as number
+      if (res.userData.rKind === 'slime') {
+        const w = Math.abs(Math.sin(t * 3.8 + ph))
+        res.position.y = by + w * 0.12
+        res.scale.set(1 + (1 - w) * 0.16, 0.85 + w * 0.24, 1)
+      } else if (res.userData.rKind === 'wisp') {
+        res.position.y = by + 0.12 + Math.sin(t * 2.8 + ph) * 0.09
+        res.rotation.y = Math.sin(t * 1.5 + ph) * 0.4
+      } else {
+        res.position.y = by + Math.abs(Math.sin(t * 2.4 + ph)) * 0.04
+      }
+    }
+    for (const grp of [this.rankFrontGroup, this.rankBackGroup]) {
+      for (let i = 0; i < grp.children.length; i++) {
+        grp.children[i].rotation.y = t * 2.2 + i
+      }
+    }
   }
 
   dispose() {
     this.clearGroup(this.frontGroup)
     this.clearGroup(this.backGroup)
     this.clearGroup(this.shellGroup)
+    this.rankFrontGroup.clear()
+    this.rankBackGroup.clear()
+    this.rankStarGeo.dispose()
   }
 }

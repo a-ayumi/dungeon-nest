@@ -46,6 +46,53 @@ body,
   cursor: grabbing;
 }
 
+#fx-popups {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+
+.fx-pop {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  text-shadow:
+    -1px -1px 0 #161014,
+    1px -1px 0 #161014,
+    -1px 1px 0 #161014,
+    1px 1px 0 #161014,
+    0 2px 0 rgba(0, 0, 0, 0.75);
+  animation: popRise 1.15s ease-out forwards;
+}
+
+.fx-pop.big {
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+@keyframes popRise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -20%) scale(0.85);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -65%) scale(1.06);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, -145%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -185%) scale(0.95);
+  }
+}
+
 #hud-top {
   position: fixed;
   top: max(6px, env(safe-area-inset-top));
