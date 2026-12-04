@@ -83,11 +83,17 @@ export class AntNestMesh {
   torchSpots: TorchSpot[] = []
   private flames: THREE.Object3D[] = []
   private crystals: THREE.Object3D[] = []
+  private coreMesh: THREE.Object3D | null = null
+  private coreRing: THREE.Object3D | null = null
   private steams: THREE.Object3D[] = []
   private pendulums: THREE.Object3D[] = []
   private spores: THREE.Object3D[] = []
   private runes: THREE.Object3D[] = []
   private chestLids: THREE.Object3D[] = []
+  private lavaBubbles: THREE.Object3D[] = []
+  private slimeBubbles: THREE.Object3D[] = []
+  private bossBlades: THREE.Object3D[] = []
+  corePulse = 0
 
   private readonly soilMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
   private readonly wallMat = psx(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }))
@@ -103,6 +109,8 @@ export class AntNestMesh {
   private readonly oreCyanMat = psx(new THREE.MeshBasicMaterial({ color: '#7cecff' }))
   private readonly oreGoldMat = psx(new THREE.MeshBasicMaterial({ color: '#ffd864' }))
   private readonly stoneMat = psx(new THREE.MeshLambertMaterial({ color: '#928a7f', flatShading: true }))
+  private readonly basaltMat = psx(new THREE.MeshLambertMaterial({ color: '#3b3338', flatShading: true }))
+  private readonly obsidianMat = psx(new THREE.MeshLambertMaterial({ color: '#2a2236', flatShading: true }))
   private readonly tileMat = psx(new THREE.MeshLambertMaterial({ color: '#7c756c', flatShading: true }))
   private readonly woodMat = psx(new THREE.MeshLambertMaterial({ color: '#9c6c42', flatShading: true }))
   private readonly darkWoodMat = psx(new THREE.MeshLambertMaterial({ color: '#593a24', flatShading: true }))
@@ -112,6 +120,11 @@ export class AntNestMesh {
   private readonly waterMat = psx(new THREE.MeshBasicMaterial({ color: '#5ce6de' }))
   private readonly steamMat = psx(new THREE.MeshBasicMaterial({ color: '#f4fcff' }))
   private readonly flameMat = psx(new THREE.MeshBasicMaterial({ color: '#ffc458' }))
+  private readonly lavaMat = psx(new THREE.MeshBasicMaterial({ color: '#ff6428' }))
+  private readonly emberMat = psx(new THREE.MeshBasicMaterial({ color: '#ffd25a' }))
+  private readonly slimeMat = psx(new THREE.MeshBasicMaterial({ color: '#5ee86a' }))
+  private readonly slimeGlowMat = psx(new THREE.MeshBasicMaterial({ color: '#a8ff8c' }))
+  private readonly crimsonGlowMat = psx(new THREE.MeshBasicMaterial({ color: '#ff486a' }))
   private readonly crystalMat = psx(new THREE.MeshBasicMaterial({ color: '#86f0ff' }))
   private readonly crystalCoreMat = psx(new THREE.MeshBasicMaterial({ color: '#d8a6ff' }))
   private readonly runeGlowMat = psx(new THREE.MeshBasicMaterial({ color: '#c486ff' }))
@@ -128,6 +141,10 @@ export class AntNestMesh {
     this.group.add(this.shellGroup)
     this.group.add(this.backGroup)
     this.group.add(this.frontGroup)
+  }
+
+  pulseCore(amount = 1.0) {
+    this.corePulse = Math.min(1.5, this.corePulse + amount)
   }
 
   setLayerView(view: LayerView) {
@@ -160,11 +177,16 @@ export class AntNestMesh {
     this.torchSpots = []
     this.flames = []
     this.crystals = []
+    this.coreMesh = null
+    this.coreRing = null
     this.steams = []
     this.pendulums = []
     this.spores = []
     this.runes = []
     this.chestLids = []
+    this.lavaBubbles = []
+    this.slimeBubbles = []
+    this.bossBlades = []
 
     this.buildLayer(nest.front, 0, NEST_D, 1.0, this.frontGroup)
     this.buildLayer(nest.back, -NEST_D, 0, 0.9, this.backGroup)
@@ -480,15 +502,20 @@ export class AntNestMesh {
     const backLocalZ = zBack - zMid + 0.12
 
     // 1. 洞窟の質感：天井から垂れ下がる小さな鍾乳石・つらら（2〜4 本）
-    const stalCount = ch.kind === 'core' ? 4 : 2 + (ch.seed % 2)
+    const stalCount = ch.kind === 'core' || ch.kind === 'boss' ? 4 : 2 + (ch.seed % 2)
     for (let i = 0; i < stalCount; i++) {
       const sx = ((i + 0.5) / stalCount - 0.5) * ch.rx * 1.15
       const h = 0.2 + ((ch.seed + i * 37) % 10) * 0.025
       const ceilY = ch.ry * Math.sqrt(Math.max(0.2, 1 - (sx / ch.rx) ** 2)) * 0.88
-      const st = new THREE.Mesh(
-        new THREE.ConeGeometry(0.07 + (i % 2) * 0.03, h, 5),
-        ch.kind === 'crystal' || ch.kind === 'core' ? this.crystalMat : this.stalactiteMat,
-      )
+      const stMat =
+        ch.kind === 'crystal' || ch.kind === 'core'
+          ? this.crystalMat
+          : ch.kind === 'lava'
+            ? this.basaltMat
+            : ch.kind === 'boss'
+              ? this.obsidianMat
+              : this.stalactiteMat
+      const st = new THREE.Mesh(new THREE.ConeGeometry(0.07 + (i % 2) * 0.03, h, 5), stMat)
       st.position.set(sx, ceilY - h * 0.35, -0.25 + (i % 2) * 0.22)
       st.rotation.x = Math.PI
       st.userData.noShadow = true
@@ -496,15 +523,18 @@ export class AntNestMesh {
     }
 
     // 2. 床の石畳ワンポイント（ダンジョンらしさアップ！）
-    if (ch.kind !== 'mushroom' && ch.kind !== 'onsen') {
-      const tiles = new THREE.Mesh(new THREE.BoxGeometry(ch.rx * 1.18, 0.04, 0.92), this.tileMat)
+    if (ch.kind !== 'mushroom' && ch.kind !== 'onsen' && ch.kind !== 'lava' && ch.kind !== 'slime') {
+      const tiles = new THREE.Mesh(
+        new THREE.BoxGeometry(ch.rx * 1.18, 0.04, 0.92),
+        ch.kind === 'boss' ? this.obsidianMat : this.tileMat,
+      )
       tiles.position.set(0, 0.02, -0.04)
       tiles.userData.noShadow = true
       g.add(tiles)
     }
 
-    // 3. 湿った部屋（温泉・キノコ・浅層）の壁際に小さな苔（こけ）
-    if (ch.kind === 'mushroom' || ch.kind === 'onsen' || ch.floorY > -5) {
+    // 3. 湿った部屋（温泉・キノコ・スライム・浅層）の壁際に小さな苔（こけ）
+    if (ch.kind === 'mushroom' || ch.kind === 'onsen' || ch.kind === 'slime' || ch.floorY > -5) {
       for (const sx of [-ch.rx * 0.58, ch.rx * 0.54]) {
         const moss = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), this.mossMat)
         moss.position.set(sx, 0.06, -0.18)
@@ -539,7 +569,7 @@ export class AntNestMesh {
       const tx = ch.kind === 'core' ? 0 : -ch.rx * 0.48
       const ty = Math.min(ch.ry * 0.56, 0.88)
       const tz = backLocalZ + 0.14
-      if (ch.kind !== 'core' && ch.kind !== 'crystal' && ch.kind !== 'altar') {
+      if (ch.kind !== 'core' && ch.kind !== 'crystal' && ch.kind !== 'altar' && ch.kind !== 'lava' && ch.kind !== 'slime') {
         const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.045, 0.32, 5), this.darkWoodMat)
         stick.position.set(tx, ty - 0.14, tz)
         stick.rotation.x = 0.24
@@ -557,12 +587,18 @@ export class AntNestMesh {
         color:
           ch.kind === 'core' || ch.kind === 'altar'
             ? 0xc48cff
-            : ch.kind === 'onsen' || ch.kind === 'crystal'
-              ? 0x62f0e8
-              : ch.kind === 'mushroom'
-                ? 0x72f0b8
-                : 0xffb24c,
-        intensity: ch.kind === 'core' ? 3.2 : 2.1,
+            : ch.kind === 'lava'
+              ? 0xff6228
+              : ch.kind === 'boss'
+                ? 0xff486a
+                : ch.kind === 'slime'
+                  ? 0x66f06e
+                  : ch.kind === 'onsen' || ch.kind === 'crystal'
+                    ? 0x62f0e8
+                    : ch.kind === 'mushroom'
+                      ? 0x72f0b8
+                      : 0xffb24c,
+        intensity: ch.kind === 'core' ? 3.4 : ch.kind === 'lava' || ch.kind === 'boss' ? 2.6 : 2.1,
         layer: ch.layer,
       })
     }
@@ -740,8 +776,56 @@ export class AntNestMesh {
         this.pendulums.push(pend)
         break
       }
+      case 'lava': {
+        // 灼熱の溶岩だまり：玄武岩の縁＋赤熱マグマ池＋ぽこぽこ弾ける泡＆上昇火の粉
+        const w = Math.min(1.8, ch.rx * 1.2)
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(w, 0.24, 0.94), this.basaltMat)
+        rim.position.set(-0.04, 0.12, -0.04)
+        g.add(rim)
+        const pool = new THREE.Mesh(new THREE.BoxGeometry(w - 0.22, 0.1, 0.74), this.lavaMat)
+        pool.position.set(-0.04, 0.22, -0.04)
+        pool.userData.noShadow = true
+        g.add(pool)
+        for (let i = 0; i < 4; i++) {
+          const bub = new THREE.Mesh(
+            new THREE.IcosahedronGeometry(0.085 + (i % 2) * 0.03, 0),
+            i % 2 === 0 ? this.emberMat : this.lavaMat,
+          )
+          bub.position.set(-0.46 + i * 0.3, 0.3, -0.06 + (i % 2) * 0.14)
+          bub.userData.phase = i * 1.6 + ch.seed * 0.01
+          bub.userData.baseY = 0.26
+          bub.userData.noShadow = true
+          g.add(bub)
+          this.lavaBubbles.push(bub)
+        }
+        break
+      }
+      case 'slime': {
+        // スライム沼：石縁の粘液だまり＋ぷるぷる脈打つ黄緑スライム泡
+        const w = Math.min(1.75, ch.rx * 1.18)
+        const rim = new THREE.Mesh(new THREE.BoxGeometry(w, 0.22, 0.9), this.stoneMat)
+        rim.position.set(-0.06, 0.11, -0.04)
+        g.add(rim)
+        const pool = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, 0.1, 0.72), this.slimeMat)
+        pool.position.set(-0.06, 0.2, -0.04)
+        pool.userData.noShadow = true
+        g.add(pool)
+        for (let i = 0; i < 5; i++) {
+          const b = new THREE.Mesh(
+            new THREE.IcosahedronGeometry(0.095 + (i % 2) * 0.035, 0),
+            i % 2 === 0 ? this.slimeGlowMat : this.slimeMat,
+          )
+          b.position.set(-0.5 + i * 0.24, 0.28, -0.08 + (i % 3) * 0.1)
+          b.userData.phase = i * 1.3 + ch.seed * 0.01
+          b.userData.baseY = 0.25
+          b.userData.noShadow = true
+          g.add(b)
+          this.slimeBubbles.push(b)
+        }
+        break
+      }
       case 'crystal': {
-        // 床＋天井から伸びる共鳴クリスタル群
+        // 床＋天井から伸びる共鳴クリスタル群＋浮遊する水色魔力粒子
         for (const [cx, h, tilt, mat] of [
           [-0.48, 0.65, 0.24, this.crystalMat],
           [-0.08, 0.88, -0.06, this.crystalCoreMat],
@@ -753,6 +837,15 @@ export class AntNestMesh {
           cr.rotation.z = tilt
           cr.userData.noShadow = true
           g.add(cr)
+        }
+        for (let i = 0; i < 3; i++) {
+          const mote = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), this.crystalMat)
+          mote.position.set(-0.35 + i * 0.35, 0.55, 0.06)
+          mote.userData.phase = i * 2.1 + ch.seed * 0.01
+          mote.userData.baseY = 0.48
+          mote.userData.noShadow = true
+          g.add(mote)
+          this.spores.push(mote)
         }
         break
       }
@@ -777,6 +870,37 @@ export class AntNestMesh {
         this.runes.push(rune)
         break
       }
+      case 'boss': {
+        // 守護者の間：黒曜石の台座＋対の石柱＋深紅に光る浮遊守護大剣（ゆっくり威圧振動）
+        const dais = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.18, 0.72), this.obsidianMat)
+        dais.position.set(-0.04, 0.09, -0.06)
+        g.add(dais)
+        for (const px of [-0.56, 0.48]) {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.92, 0.18), this.obsidianMat)
+          pillar.position.set(px, 0.46, backZ)
+          g.add(pillar)
+          const eye = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.08), this.crimsonGlowMat)
+          eye.position.set(px, 0.86, backZ + 0.08)
+          eye.userData.noShadow = true
+          g.add(eye)
+        }
+        const sword = new THREE.Group()
+        sword.position.set(-0.04, 0.76, -0.04)
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.72, 0.06), this.bladeMat)
+        blade.position.set(0, 0.08, 0)
+        sword.add(blade)
+        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.1), this.obsidianMat)
+        guard.position.set(0, -0.24, 0)
+        sword.add(guard)
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), this.crimsonGlowMat)
+        gem.position.set(0, -0.24, 0.06)
+        gem.userData.noShadow = true
+        sword.add(gem)
+        sword.userData.phase = ch.seed * 0.01
+        g.add(sword)
+        this.bossBlades.push(sword)
+        break
+      }
       case 'core': {
         // 最深部の巨大なダンジョンコア広間＋魔法陣リング＋衛星結晶
         const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.96, 12), this.runeGlowMat)
@@ -784,6 +908,7 @@ export class AntNestMesh {
         ring.position.set(0, 0.06, -0.08)
         ring.userData.noShadow = true
         g.add(ring)
+        this.coreRing = ring
         const altar = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.84, 0.34, 8), this.stoneMat)
         altar.position.set(0, 0.17, -0.08)
         g.add(altar)
@@ -792,6 +917,7 @@ export class AntNestMesh {
         core.scale.set(0.84, 1.38, 0.84)
         core.userData.noShadow = true
         g.add(core)
+        this.coreMesh = core
         this.crystals.push(core)
         for (let i = 0; i < 4; i++) {
           const sat = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), this.crystalMat)
@@ -807,7 +933,21 @@ export class AntNestMesh {
     }
   }
 
-  update(t: number) {
+  update(t: number, dt = 0.016) {
+    if (this.corePulse > 0) {
+      this.corePulse = Math.max(0, this.corePulse - dt * 2.4)
+    }
+    const pulse = this.corePulse
+    if (this.coreMesh) {
+      const s = 1 + pulse * 0.24
+      this.coreMesh.scale.set(0.84 * s, 1.38 * s, 0.84 * s)
+    }
+    if (this.coreRing) {
+      const rs = 1 + pulse * 0.2
+      this.coreRing.scale.set(rs, rs, 1)
+      this.coreRing.rotation.z = t * 0.65
+    }
+
     for (let i = 0; i < this.flames.length; i++) {
       const f = this.flames[i]
       f.scale.set(1, 0.85 + 0.24 * Math.sin(t * 11 + i * 2.3), 1)
@@ -815,11 +955,11 @@ export class AntNestMesh {
     for (let i = 0; i < this.crystals.length; i++) {
       const c = this.crystals[i]
       if (c.userData.orbit !== undefined) {
-        const a = c.userData.orbit + t * 1.4
+        const a = c.userData.orbit + t * (1.4 + pulse * 1.2)
         c.position.set(Math.cos(a) * 0.78, 1.08 + Math.sin(t * 2.5 + i) * 0.08, -0.08 + Math.sin(a) * 0.32)
         c.rotation.y = -a
       } else {
-        c.rotation.y = t * 1.1
+        c.rotation.y = t * (1.1 + pulse * 1.4)
         c.position.y = 1.08 + Math.sin(t * 2.2) * 0.08
       }
     }
@@ -844,6 +984,20 @@ export class AntNestMesh {
     for (const lid of this.chestLids) {
       const w = Math.sin(t * 1.9 + lid.userData.phase)
       lid.rotation.x = w > 0.65 ? -(w - 0.65) * 1.6 : 0
+    }
+    for (const lb of this.lavaBubbles) {
+      const ph = (t * 0.75 + lb.userData.phase) % 1
+      lb.position.y = lb.userData.baseY + ph * 0.58
+      lb.scale.setScalar(Math.max(0.01, Math.sin(ph * Math.PI) * 1.15))
+    }
+    for (const sb of this.slimeBubbles) {
+      const w = Math.sin(t * 3.1 + sb.userData.phase)
+      sb.position.y = sb.userData.baseY + Math.max(0, w) * 0.18
+      sb.scale.set(1 + w * 0.22, 1 - w * 0.16, 1 + w * 0.22)
+    }
+    for (const bw of this.bossBlades) {
+      bw.position.y = 0.76 + Math.sin(t * 2.4 + bw.userData.phase) * 0.09
+      bw.rotation.z = Math.sin(t * 1.6 + bw.userData.phase) * 0.18
     }
   }
 

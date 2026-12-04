@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import './style.css'
 import { World } from './world/World'
-import { NEST_H } from './world/antNest'
+import { NEST_H, type DungeonPolicy } from './world/antNest'
 import type { LayerView } from './world/antNestMesh'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
@@ -31,6 +31,7 @@ world.diorama.setAngles(targetAz, targetEl)
 world.camTarget.set(0, targetY, 0)
 world.camZoom = targetZoom
 
+const policyBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#policy-bar button[data-policy]'))
 const layerBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#layer-bar button[data-layer]'))
 const btnZoom = document.getElementById('btn-zoom')!
 const btnDig = document.getElementById('btn-dig')!
@@ -41,6 +42,16 @@ const elDefeated = document.getElementById('v-defeated')!
 const elGold = document.getElementById('v-gold')!
 const elChambers = document.getElementById('v-chambers')!
 const elLog = document.getElementById('log-line')!
+
+function applyPolicy(policy: DungeonPolicy) {
+  world.setPolicy(policy)
+  policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === policy))
+  syncHud()
+}
+
+policyBtns.forEach((btn) => {
+  btn.addEventListener('click', () => applyPolicy(btn.dataset.policy as DungeonPolicy))
+})
 
 function applyLayer(view: LayerView) {
   world.setLayerView(view)
@@ -142,6 +153,10 @@ function syncHud() {
 const api = {
   world,
   state: () => world.snapshot(),
+  setPolicy: (policy: DungeonPolicy) => {
+    applyPolicy(policy)
+    world.render(renderer, 0.016)
+  },
   setLayer: (view: LayerView) => {
     applyLayer(view)
     world.render(renderer, 0.016)

@@ -1,14 +1,22 @@
 import * as THREE from 'three'
 import { fxU } from './fx'
 import { DioramaLook } from './diorama'
-import { AntNest, CHAMBER_SPEC, NEST_H, type HarvestPattern } from './antNest'
+import {
+  AntNest,
+  CHAMBER_SPEC,
+  NEST_H,
+  POLICY_SPEC,
+  type DungeonPolicy,
+  type HarvestPattern,
+} from './antNest'
 import { AntNestMesh, type LayerView } from './antNestMesh'
 import { RaiderSystem } from './raiders'
 
 /**
  * 地下ダンジョン統括クラス：
  * - 2 層アリの巣（手前層 / 奥の層・縦割りなし）
- * - 侵入者 → 多彩な部屋の仕掛けで撃退／搾取 → エネルギー玉がコアへ吸い込まれる → 貯まったエネルギーで自動拡張！
+ * - 方針切替（バランス / 罠・溶岩 / 毒・魔力 / おもてなし）で拡張される部屋と回収ボーナスを誘導
+ * - 侵入者 → 10 パターンの部屋の仕掛けで撃退／搾取 → 火花＆エネルギー玉がコアへ吸い込まれ鼓動 → 自動拡張！
  */
 
 /** 自動で 1 部屋掘り広がるのに必要なエネルギー */
@@ -17,6 +25,7 @@ export const ENERGY_TO_EXPAND = 75
 export interface WorldSnapshot {
   time: number
   seed: number
+  policy: DungeonPolicy
   energy: number
   gold: number
   defeated: number
@@ -45,8 +54,9 @@ export class World {
   private lightTimer = 0
   private spentEnergy = 0
 
+  policy: DungeonPolicy = 'balanced'
   simTime = 0
-  lastLog = '侵入者が迷宮へ入ってきました…罠や仕掛けでエネルギーを集めよう！'
+  lastLog = '侵入者が迷宮へ入ってきました…方針を選んでエネルギーを集めよう！'
 
   highQuality = true
   camZoom = 1.0
@@ -87,6 +97,12 @@ export class World {
     return Math.max(0, this.raiders.totalEnergy - this.spentEnergy)
   }
 
+  setPolicy(policy: DungeonPolicy) {
+    this.policy = policy
+    const spec = POLICY_SPEC[policy]
+    this.lastLog = `方針を「${spec.label}」に変更：${spec.desc}`
+  }
+
   setLayerView(view: LayerView) {
     this.nestMesh.setLayerView(view)
     this.raiders.setLayerView(view)
@@ -99,18 +115,18 @@ export class World {
 
   regenerate(seed?: number) {
     const nextSeed = seed ?? ((this.nest.seed * 1103515245 + 12345) >>> 0) % 999999
-    this.nest.regenerate(nextSeed)
+    this.nest.regenerate(nextSeed, this.policy)
     this.nestMesh.sync(this.nest)
     this.raiders.reset()
     this.raiders.spawnRaider(this.nest)
     this.updateTorchLights(this.simTime)
-    this.lastLog = `新しい迷宮を生成（#${nextSeed}・表${this.nest.front.chambers.length} / 奥${this.nest.back.chambers.length}部屋）`
+    this.lastLog = `新しい迷宮を生成（#${nextSeed}・方針：${POLICY_SPEC[this.policy].label}）`
   }
 
   digOnce(forceLayer?: 0 | 1): boolean {
     const targetLayer: 0 | 1 | undefined =
       forceLayer ?? (this.nestMesh.layerView === 'front' ? 0 : 1)
-    const ch = this.nest.expandOne(targetLayer)
+    const ch = this.nest.expandOne(targetLayer, this.policy)
     if (!ch) {
       this.lastLog = '両層ともいっぱいです（ランダムで新しい迷宮を作れます）'
       return false
@@ -118,7 +134,7 @@ export class World {
     this.nestMesh.sync(this.nest)
     this.updateTorchLights(this.simTime)
     const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
-    this.lastLog = `エネルギーで${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」を拡張！（計 ${this.nest.totalChambers()} 部屋）`
+    this.lastLog = `方針「${POLICY_SPEC[this.policy].label}」で${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」を拡張！（計 ${this.nest.totalChambers()} 部屋）`
     return true
   }
 
@@ -132,27 +148,37 @@ export class World {
     this.simTime += stepDt
     fxU.uTime.value = this.simTime
 
-    this.raiders.update(stepDt, this.simTime, this.nest, (ev) => {
-      this.lastLog = ev.message
-    })
+    this.raiders.update(
+      stepDt,
+      this.simTime,
+      this.nest,
+      this.policy,
+      this.highQuality,
+      (ev) => {
+        this.lastLog = ev.message
+      },
+      () => {
+        this.nestMesh.pulseCore(0.75)
+      },
+    )
 
-    // 侵入者を倒して得たエネルギーが貯まると、自動で新しい部屋が掘り広がる！
+    // 侵入者を倒して得たエネルギーが貯まると、現在の方針に沿って自動で新しい部屋が掘り広がる！
     if (this.energy >= ENERGY_TO_EXPAND) {
-      const ch = this.nest.expandOne()
+      const ch = this.nest.expandOne(undefined, this.policy)
       if (ch) {
         this.spentEnergy += ENERGY_TO_EXPAND
         this.nestMesh.sync(this.nest)
         const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
-        this.lastLog = `集めたエネルギーで${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」が自動拡張！`
+        this.lastLog = `エネルギー達成！${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」が自動拡張！`
       }
     }
 
     this.nestMesh.sync(this.nest)
-    this.nestMesh.update(this.simTime)
+    this.nestMesh.update(this.simTime, stepDt)
 
     this.lightTimer -= stepDt
     if (this.lightTimer <= 0) {
-      this.lightTimer = 0.2
+      this.lightTimer = 0.16
       this.updateTorchLights(this.simTime)
     }
   }
@@ -166,6 +192,7 @@ export class World {
       const db = (b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.y) ** 2
       return da - db
     })
+    const coreBoost = 1 + this.nestMesh.corePulse * 0.65
     for (let i = 0; i < this.torchLights.length; i++) {
       const pl = this.torchLights[i]
       const sp = i < maxLights ? spots[i] : undefined
@@ -175,7 +202,8 @@ export class World {
       }
       pl.position.set(sp.x, sp.y, sp.z)
       pl.color.setHex(sp.color)
-      pl.intensity = sp.intensity * (0.9 + 0.14 * Math.sin(t * 7.5 + i * 2.1))
+      const pulseMul = sp.color === 0xc48cff && sp.intensity > 3.0 ? coreBoost : 1.0
+      pl.intensity = sp.intensity * pulseMul * (0.9 + 0.14 * Math.sin(t * 7.5 + i * 2.1))
     }
   }
 
@@ -202,6 +230,7 @@ export class World {
     return {
       time: Math.round(this.simTime * 10) / 10,
       seed: this.nest.seed,
+      policy: this.policy,
       energy: this.energy,
       gold: this.raiders.totalGold,
       defeated: this.raiders.totalDefeated,
