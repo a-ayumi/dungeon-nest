@@ -301,8 +301,134 @@ const KEEPER_1 = [
   '.kk..kk.',
 ]
 
+// ─── 環境・背景の細かい書き込みスタンプ（化石・蜘蛛の巣・木・看板・育つ城） ───
+
+export type DecorKind =
+  | 'ammonite'
+  | 'skull'
+  | 'cobweb'
+  | 'oak'
+  | 'pine'
+  | 'sign'
+  | 'castle1'
+  | 'castle2'
+  | 'castle3'
+
+const AMMONITE = [
+  '..kkkk..',
+  '.khShhk.',
+  'khkhhkhk',
+  'khkShkhk',
+  'khhkkhhk',
+  '.khhhhk.',
+  '..kkkk..',
+]
+
+const SKULL = [
+  '..kkkk..',
+  '.khhhhk.',
+  'khkhhkhk',
+  'khhhhhhk',
+  '.khkhhk.',
+  '..kkkk..',
+]
+
+const COBWEB = [
+  'ssssssss',
+  's..s..s.',
+  's.s..s..',
+  'ss..s...',
+  's..s....',
+  's.s.....',
+  'ss......',
+  's.......',
+]
+
+const OAK_TREE = [
+  '.....kkkkkk.....',
+  '...kkggllggkk...',
+  '..kggllllggGGk..',
+  '.kggllggggGGggk.',
+  '.kgllggggGGggGk.',
+  'kgggGGggGGggGGgk',
+  'kggGGGGGGGGGGggk',
+  'kGGGGgGGGGgGGGGk',
+  '.kGGGGGGGGGGGGk.',
+  '..kkGGkOOkkGGkk.',
+  '....kkkOOkkk....',
+  '......kOok......',
+  '......kOok......',
+  '.....kOook......',
+  '.....koOOok.....',
+  '....kOOooOOk....',
+]
+
+const PINE_TREE = [
+  '.....kk.....',
+  '....kggk....',
+  '...kglggk...',
+  '..kggllggk..',
+  '...kGGGGk...',
+  '..kggllggk..',
+  '.kgggGGggGk.',
+  '..kGGGGGGk..',
+  '.kggGGGGggk.',
+  'kGGGGGGGGGGk',
+  '.kkGGkOkGGkk',
+  '....kOOk....',
+  '....kOOk....',
+  '...kOOook...',
+]
+
+const SIGNPOST = [
+  '.kkkkkk.',
+  'koYYYYok',
+  'kOooooOk',
+  '.kkOkkk.',
+  '...kOk..',
+  '...kOk..',
+  '..kkOkk.',
+]
+
+const CASTLE_1 = [
+  '...kk..kk..kk...',
+  '...kssssssssk...',
+  '...ksSSssSSsk...',
+  '...ksSkkkSssk...',
+  '...ksSkkkSssk...',
+  '..kssssssssssk..',
+]
+
+const CASTLE_2 = [
+  '......krrk......',
+  '......k..k......',
+  '..kk..kkkk..kk..',
+  '..kssskssskssk..',
+  '..ksSSswwsSSsk..',
+  '..kssssssskssk..',
+  '..ksSskkkssSsk..',
+  '..ksSskkkssSsk..',
+  '.kssssssssssssk.',
+]
+
+const CASTLE_3 = [
+  '........krk.........',
+  '........krrk........',
+  '..kk....k..k....kk..',
+  '..ksk..kkkkkk..ksk..',
+  '..ksk.kssssssk.ksk..',
+  '.kssskksSwwSskksssk.',
+  '.ksSSsksssssskksSSk.',
+  '.kssskksSyySskksssk.',
+  '.ksSSsksssssskksSSk.',
+  '.ksSssskkkkkssssSsk.',
+  '.ksSssskkkkkssssSsk.',
+  'kssssssssssssssssssk',
+]
+
 let raiderCache: Record<RaiderRole, SpritePair> | null = null
 let residentCache: Record<ResidentKind, SpritePair> | null = null
+let decorCache: Record<DecorKind, HTMLCanvasElement> | null = null
 
 export function getRaiderSprites(): Record<RaiderRole, SpritePair> {
   if (!raiderCache) {
@@ -326,6 +452,23 @@ export function getResidentSprites(): Record<ResidentKind, SpritePair> {
     }
   }
   return residentCache
+}
+
+export function getDecorSprites(): Record<DecorKind, HTMLCanvasElement> {
+  if (!decorCache) {
+    decorCache = {
+      ammonite: bakePattern(AMMONITE),
+      skull: bakePattern(SKULL),
+      cobweb: bakePattern(COBWEB),
+      oak: bakePattern(OAK_TREE),
+      pine: bakePattern(PINE_TREE),
+      sign: bakePattern(SIGNPOST),
+      castle1: bakePattern(CASTLE_1),
+      castle2: bakePattern(CASTLE_2),
+      castle3: bakePattern(CASTLE_3),
+    }
+  }
+  return decorCache
 }
 
 /** 足元中心 (cx, bottomY) 基準でくっきりピクセル描画 */
