@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-DUNGEON NEST 確認スクリプト（有機アリの巣・スマホ縦画面 390×844 基本の 6 枚撮影＋エラー検査）。
-使い方: python3 tools/test/verify.py [dist_dir] [out_dir]
+DUNGEON NEST 確認スクリプト（2層アリの巣・浅い短通路・縦割りスライス確認・スマホ 390×844 基本の 6 枚撮影）。
 """
 import functools
 import http.server
@@ -30,7 +29,7 @@ def start_server(dist_dir: str):
 
 def main():
     dist_dir = sys.argv[1] if len(sys.argv) > 1 else "dist"
-    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify_organic")
+    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify_slices")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     httpd, port = start_server(dist_dir)
@@ -71,40 +70,43 @@ def main():
 
             s0 = page.evaluate("() => window.__dungeon.state()")
 
-            # 1. スマホ「全体」（初期 10 部屋）
-            page.evaluate("() => window.__dungeon.setView('all')")
+            # 1. 手前層（浅い短通路＋連結部屋＋奥壁の連絡アーチ）
+            page.evaluate("() => window.__dungeon.setSlice('front')")
+            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "01_phone_all.png"))
+            page.screenshot(path=str(out_dir / "01_phone_front.png"))
 
-            # 2. スマホ「アップ」（丸いドーム小部屋・細い坂トンネル・木の根っこの質感確認）
-            page.evaluate("() => window.__dungeon.setView('zoom')")
+            # 2. 縦割りビュー（左＝奥の層 / 右＝手前層を 3D 段差で同時表示！）
+            page.evaluate("() => window.__dungeon.setSlice('split')")
+            page.evaluate("() => window.__dungeon.setCamera(-22, 8, 1.0, -7.84)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "02_phone_zoom.png"))
+            page.screenshot(path=str(out_dir / "02_phone_split.png"))
 
-            # 3. スマホ 立体首振り（-26° で 3D 押し出し内壁の奥行き確認）
-            page.evaluate("() => window.__dungeon.setCamera(-26, 8, 0.96, -7.8)")
+            # 3. 奥の層（手前層を割って奥の迷宮＋巨大コア広間を全面表示）
+            page.evaluate("() => window.__dungeon.setSlice('back')")
+            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "03_phone_tilt.png"))
+            page.screenshot(path=str(out_dir / "03_phone_back.png"))
 
-            # 4. 自動掘削で 10 部屋さらに広げた状態
-            s_grown = page.evaluate("() => window.__dungeon.dig(10)")
-            page.evaluate("() => window.__dungeon.setView('all')")
+            # 4. アップ（浅い短通路と隣り合う連結部屋＋連絡口アーチのディテール）
+            page.evaluate("() => window.__dungeon.setSlice('front')")
+            page.evaluate("() => window.__dungeon.setCamera(12, 6, 0.56, -5.8)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "04_phone_grown.png"))
+            page.screenshot(path=str(out_dir / "04_phone_zoom.png"))
 
-            # 5. 別のランダムシード（毎回まったく違うアリの巣になる確認）
-            s_seed2 = page.evaluate("() => window.__dungeon.regenerate(7777)")
-            page.evaluate("() => window.__dungeon.dig(6)")
-            page.evaluate("() => window.__dungeon.setView('all')")
+            # 5. 掘り広げ後（両層あわせてさらに拡張）
+            page.evaluate("() => window.__dungeon.setSlice('split')")
+            s_grown = page.evaluate("() => window.__dungeon.dig(8)")
+            page.evaluate("() => window.__dungeon.setCamera(-20, 7, 1.0, -7.84)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "05_phone_random2.png"))
+            page.screenshot(path=str(out_dir / "05_phone_grown_split.png"))
 
-            # 6. PC 横画面（1280×800）
+            # 6. PC 横画面（縦割りビュー）
             page.set_viewport_size({"width": 1280, "height": 800})
             page.evaluate("() => window.dispatchEvent(new Event('resize'))")
-            page.evaluate("() => window.__dungeon.setView('all')")
+            page.evaluate("() => window.__dungeon.setCamera(-20, 7, 1.0, -7.84)")
             page.wait_for_timeout(250)
-            page.screenshot(path=str(out_dir / "06_pc_all.png"))
+            page.screenshot(path=str(out_dir / "06_pc_split.png"))
 
             browser.close()
     finally:
@@ -114,8 +116,7 @@ def main():
         "errors": errors,
         "webglWarnings": console_warns[:10],
         "t0": s0,
-        "after_dig_10": s_grown,
-        "seed_7777": s_seed2,
+        "after_dig_8": s_grown,
         "screenshots": sorted(os.listdir(out_dir)),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
