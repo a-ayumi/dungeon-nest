@@ -111,6 +111,8 @@ export const CHAMBER_SPEC: Record<ChamberKind, ChamberSpec> = {
   core: { name: 'ダンジョンコア', pattern: 'magic', dmg: 48, energy: 36, gold: 10, fxColor: '#d8a6ff', actionText: 'コア防衛波で侵入者を返り討ち' },
 }
 
+export const CHAMBER_LEVEL_MUL = [1, 1, 1.25, 1.55] as const
+
 export interface Chamber {
   id: number
   layer: 0 | 1
@@ -122,6 +124,20 @@ export interface Chamber {
   torch: boolean
   hasPortal: boolean
   seed: number
+  /** 部屋の熟練ランク（1〜3：撃退・稼働で自動ランクアップ） */
+  level: 1 | 2 | 3
+  xp: number
+  kills: number
+}
+
+/** 部屋に経験値を加算し、ランクアップしたら true を返す */
+export function grantChamberXp(ch: Chamber, amount: number, killed: boolean): boolean {
+  ch.xp += amount
+  if (killed) ch.kills++
+  const prev = ch.level
+  if (ch.xp >= 10) ch.level = 3
+  else if (ch.xp >= 4) ch.level = 2
+  return ch.level > prev
 }
 
 export interface Tunnel {
@@ -285,6 +301,9 @@ export class AntLayer {
       torch,
       hasPortal,
       seed: Math.floor(this.rand() * 1e7),
+      level: 1,
+      xp: 0,
+      kills: 0,
     }
     this.chambers.push(c)
     return c

@@ -2,22 +2,29 @@ import * as THREE from 'three'
 import { psx } from './psx'
 import {
   AntNest,
+  CHAMBER_LEVEL_MUL,
   CHAMBER_SPEC,
   NEST_D,
   POLICY_SPEC,
+  grantChamberXp,
   sampleTunnelCurve,
   type Chamber,
   type DungeonPolicy,
   type HarvestPattern,
 } from './antNest'
 import type { LayerView } from './antNestMesh'
+import {
+  RAIDER_ROLE_SPEC,
+  buildRaiderVisual,
+  disposeRaiderVisual,
+  type RaiderRole,
+  type RaiderVisual,
+} from './characters'
 
 /**
- * 侵入者（探検者）→ 部屋ごとの多彩な仕掛け（罠・溶岩・毒・スライム沼・魔方陣・宝箱・結晶吸収・温泉・商業・守護者）で
- * 撃退／搾取 → 火花/霧エフェクト＆輝く「エネルギー玉（EnergyOrb）」がダンジョンコアへ吸い込まれるシステム。
+ * 侵入者（4 種の小さめ 3D ピクセルキャラ）→ 部屋ごとの 10 パターン仕掛けで被弾・のけぞり →
+ * 倒れて消滅しながら輝く「エネルギー玉（EnergyOrb）」＆浮遊ポップアップに変換されるシステム。
  */
-
-export type RaiderRole = 'warrior' | 'rogue' | 'mage'
 
 interface Waypoint {
   x: number
@@ -35,13 +42,15 @@ export interface Raider {
   maxHp: number
   x: number
   y: number
+  facing: 1 | -1
   waypoints: Waypoint[]
   stayTimer: number
   speed: number
   phase: number
-  root: THREE.Group
-  hpBar: THREE.Mesh
+  visual: RaiderVisual
   hitFlash: number
+  /** > 0 の間は倒れ演出中（終了後に消滅） */
+  dyingTimer: number
 }
 
 interface EnergyOrb {
@@ -80,21 +89,32 @@ interface SparkFx {
   mesh: THREE.Mesh
 }
 
+export interface PopupHint {
+  x: number
+  y: number
+  z: number
+  layer: 0 | 1
+  text: string
+  color: string
+  big?: boolean
+}
+
 export interface HarvestEvent {
   pattern: HarvestPattern
   roomName: string
   raiderName: string
   defeated: boolean
+  leveledUp: boolean
+  roomLevel: number
   energy: number
   gold: number
   message: string
+  popups: PopupHint[]
 }
 
-const ROLE_SPEC: Record<RaiderRole, { label: string; cloak: string; hp: number; speed: number; reward: number }> = {
-  warrior: { label: '戦士', cloak: '#c44a42', hp: 85, speed: 1.55, reward: 32 },
-  rogue: { label: '盗賊', cloak: '#4d9868', hp: 62, speed: 1.95, reward: 26 },
-  mage: { label: '魔導士', cloak: '#5278c4', hp: 68, speed: 1.65, reward: 38 },
-}
+const FLASH_COLOR = new THREE.Color('#fff4e0')
+const DIE_COLOR = new THREE.Color('#d8a6ff')
+const TMP_COLOR = new THREE.Color()
 
 export class RaiderSystem {
   readonly group = new THREE.Group()
@@ -107,12 +127,13 @@ export class RaiderSystem {
   private readonly sparks: SparkFx[] = []
 
   private nextId = 1
-  private spawnTimer = 1.4
+  private spawnTimer = 1.1
   private rng = 4242
 
   totalDefeated = 0
   totalEnergy = 0
   totalGold = 0
+  totalLevelUps = 0
   readonly patternCounts: Record<HarvestPattern, number> = {
     physical: 0,
     burn: 0,
@@ -127,13 +148,9 @@ export class RaiderSystem {
     none: 0,
   }
 
-  private readonly orbGeo = new THREE.OctahedronGeometry(0.11, 0)
+  private readonly orbGeo = new THREE.OctahedronGeometry(0.115, 0)
   private readonly burstGeo = new THREE.RingGeometry(0.14, 0.34, 8)
   private readonly sparkGeo = new THREE.BoxGeometry(0.065, 0.065, 0.065)
-  private readonly hpBgMat = psx(new THREE.MeshBasicMaterial({ color: '#1b1416' }))
-  private readonly hpFgMat = psx(new THREE.MeshBasicMaterial({ color: '#ff645c' }))
-  private readonly lanternMat = psx(new THREE.MeshBasicMaterial({ color: '#ffde7a' }))
-  private readonly darkMat = psx(new THREE.MeshLambertMaterial({ color: '#2b242a', flatShading: true }))
 
   constructor() {
     this.group.add(this.backGroup)
@@ -151,62 +168,33 @@ export class RaiderSystem {
   }
 
   reset() {
-    for (const r of this.raiders) r.root.removeFromParent()
-    for (const o of this.orbs) o.mesh.removeFromParent()
-    for (const b of this.bursts) b.mesh.removeFromParent()
-    for (const s of this.sparks) s.mesh.removeFromParent()
+    for (const r of this.raiders) disposeRaiderVisual(r.visual)
+    for (const o of this.orbs) {
+      o.mesh.removeFromParent()
+      ;(o.mesh.material as THREE.Material).dispose()
+    }
+    for (const b of this.bursts) {
+      b.mesh.removeFromParent()
+      ;(b.mesh.material as THREE.Material).dispose()
+    }
+    for (const s of this.sparks) {
+      s.mesh.removeFromParent()
+      ;(s.mesh.material as THREE.Material).dispose()
+    }
     this.raiders.length = 0
     this.orbs.length = 0
     this.bursts.length = 0
     this.sparks.length = 0
-    this.spawnTimer = 1.0
-  }
-
-  /** 極小のフード＆マント＋手元ランタンのシルエット探検者（地下の主役を邪魔しないサイズ） */
-  private buildRaiderMesh(role: RaiderRole): { root: THREE.Group; hpBar: THREE.Mesh } {
-    const spec = ROLE_SPEC[role]
-    const root = new THREE.Group()
-    const cloakMat = psx(new THREE.MeshLambertMaterial({ color: spec.cloak, flatShading: true }))
-
-    // マントの体（小さな円錐）
-    const body = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.38, 6), cloakMat)
-    body.position.set(0, 0.2, 0)
-    root.add(body)
-
-    // フードの頭
-    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11, 1), this.darkMat)
-    head.position.set(0, 0.44, 0)
-    root.add(head)
-    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.16, 6), cloakMat)
-    hood.position.set(0, 0.5, -0.02)
-    root.add(hood)
-
-    // 手元の小さなランタン灯り（暗い巣穴の中で動きがよく見える！）
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.07), this.lanternMat)
-    lamp.position.set(0.15, 0.28, 0.1)
-    lamp.userData.noShadow = true
-    root.add(lamp)
-
-    // 頭上の極小 HP バー
-    const hpBg = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.06), this.hpBgMat)
-    hpBg.position.set(0, 0.72, 0.06)
-    hpBg.userData.noShadow = true
-    root.add(hpBg)
-    const hpBar = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.04), this.hpFgMat)
-    hpBar.position.set(0, 0.72, 0.07)
-    hpBar.userData.noShadow = true
-    root.add(hpBar)
-
-    return { root, hpBar }
+    this.spawnTimer = 0.9
   }
 
   spawnRaider(nest: AntNest) {
     const ent = nest.front.chambers[0]
     if (!ent) return
-    const roles: RaiderRole[] = ['warrior', 'rogue', 'mage']
+    const roles: RaiderRole[] = ['knight', 'rogue', 'mage', 'explorer']
     const role = roles[Math.floor(this.rand() * roles.length)]
-    const spec = ROLE_SPEC[role]
-    const { root, hpBar } = this.buildRaiderMesh(role)
+    const spec = RAIDER_ROLE_SPEC[role]
+    const visual = buildRaiderVisual(role)
     const z = NEST_D * 0.62
     const raider: Raider = {
       id: this.nextId++,
@@ -218,23 +206,27 @@ export class RaiderSystem {
       hp: spec.hp,
       maxHp: spec.hp,
       x: ent.x,
-      y: 0.2,
-      waypoints: [{ x: ent.x, y: ent.floorY + 0.04 }],
-      stayTimer: 0.4,
+      y: 0.42,
+      facing: 1,
+      waypoints: [
+        { x: ent.x, y: ent.floorY + 0.55 },
+        { x: ent.x, y: ent.floorY + 0.04 },
+      ],
+      stayTimer: 0.35,
       speed: spec.speed,
       phase: this.nextId * 1.9,
-      root,
-      hpBar,
+      visual,
       hitFlash: 0,
+      dyingTimer: 0,
     }
-    root.position.set(raider.x, raider.y, z)
-    this.frontGroup.add(root)
+    visual.root.position.set(raider.x, raider.y, z)
+    this.frontGroup.add(visual.root)
     this.raiders.push(raider)
   }
 
   private spawnBurst(x: number, y: number, layer: 0 | 1, color: string) {
     const z = layer === 0 ? NEST_D * 0.66 : -NEST_D * 0.34
-    const mat = psx(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide }))
+    const mat = psx(new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, side: THREE.DoubleSide }))
     const mesh = new THREE.Mesh(this.burstGeo, mat)
     mesh.position.set(x, y + 0.3, z)
     mesh.userData.noShadow = true
@@ -303,23 +295,52 @@ export class RaiderSystem {
     onEvent: (ev: HarvestEvent) => void,
     onOrbAbsorbed?: () => void,
   ) {
-    // 1. 侵入者の自動スポーン（常時 2〜3 人が迷宮内を探索中）
+    // 1. 侵入者の自動スポーン（常時 3〜4 人が迷宮内を探索中）
     this.spawnTimer -= dt
-    if (this.spawnTimer <= 0 && this.raiders.length < 3) {
+    const aliveCount = this.raiders.filter((r) => r.dyingTimer <= 0).length
+    if (this.spawnTimer <= 0 && aliveCount < 4) {
       this.spawnRaider(nest)
-      this.spawnTimer = 3.2 + this.rand() * 2.2
+      this.spawnTimer = 2.6 + this.rand() * 1.8
     }
 
-    // 2. 侵入者の移動・部屋ギミック発動・撃退判定
+    // 2. 侵入者の移動・被弾のけぞり・倒れ消滅・部屋ギミック発動
     const core = nest.coreChamber()
     for (let i = this.raiders.length - 1; i >= 0; i--) {
       const r = this.raiders[i]
-      if (r.hitFlash > 0) r.hitFlash = Math.max(0, r.hitFlash - dt * 4)
+      const z = r.layer === 0 ? NEST_D * 0.62 : -NEST_D * 0.38
+
+      // 倒れアニメーション中（ばったり倒れて紫に光りながら消滅）
+      if (r.dyingTimer > 0) {
+        r.dyingTimer -= dt
+        const p = 1 - Math.max(0, r.dyingTimer / 0.48)
+        r.visual.bodyGroup.rotation.z = -r.facing * Math.min(1.48, p * 2.2)
+        const s = Math.max(0.05, 1 - p * 0.85)
+        r.visual.bodyGroup.scale.set(r.facing * s, s, s)
+        r.visual.root.position.set(r.x, r.y + Math.sin(p * Math.PI) * 0.16, z)
+        r.visual.hpBar.visible = false
+        for (const m of r.visual.flashMaterials) {
+          m.color.copy(DIE_COLOR)
+        }
+        if (r.dyingTimer <= 0) {
+          disposeRaiderVisual(r.visual)
+          this.raiders.splice(i, 1)
+        }
+        continue
+      }
+
+      if (r.hitFlash > 0) {
+        r.hitFlash = Math.max(0, r.hitFlash - dt * 3.4)
+        for (let mi = 0; mi < r.visual.flashMaterials.length; mi++) {
+          TMP_COLOR.setHex(r.visual.baseColors[mi]).lerp(FLASH_COLOR, r.hitFlash)
+          r.visual.flashMaterials[mi].color.copy(TMP_COLOR)
+        }
+      }
 
       if (r.waypoints.length > 0) {
         const wp = r.waypoints[0]
         const dx = wp.x - r.x
         const dy = wp.y - r.y
+        if (Math.abs(dx) > 0.03) r.facing = dx >= 0 ? 1 : -1
         const dist = Math.hypot(dx, dy)
         const step = r.speed * dt
         if (dist <= step + 0.02) {
@@ -335,8 +356,7 @@ export class RaiderSystem {
         if (r.stayTimer <= 0) {
           const alive = this.triggerRoomGimmick(r, nest, core, policy, highQuality, onEvent)
           if (!alive) {
-            r.root.removeFromParent()
-            this.raiders.splice(i, 1)
+            r.dyingTimer = 0.48
             continue
           }
           this.pickNextRoom(r, nest)
@@ -345,12 +365,15 @@ export class RaiderSystem {
         this.pickNextRoom(r, nest)
       }
 
-      const z = r.layer === 0 ? NEST_D * 0.62 : -NEST_D * 0.38
-      const bob = r.waypoints.length > 0 ? Math.abs(Math.sin(t * 10 + r.phase)) * 0.07 : 0
-      r.root.position.set(r.x, r.y + bob, z)
+      const walkBob = r.waypoints.length > 0 ? Math.abs(Math.sin(t * 11 + r.phase)) * 0.075 : 0
+      const hitHop = r.hitFlash > 0 ? Math.sin(r.hitFlash * Math.PI) * 0.16 : 0
+      r.visual.root.position.set(r.x, r.y + walkBob + hitHop, z)
+      r.visual.bodyGroup.scale.set(r.facing, 1, 1)
+      r.visual.bodyGroup.rotation.z = r.hitFlash > 0 ? -r.facing * r.hitFlash * 0.35 : 0
+
       const hpRatio = Math.max(0.01, r.hp / r.maxHp)
-      r.hpBar.scale.x = hpRatio
-      r.hpBar.position.x = -(1 - hpRatio) * 0.19
+      r.visual.hpBar.scale.x = hpRatio
+      r.visual.hpBar.position.x = -(1 - hpRatio) * 0.19
     }
 
     // 3. エネルギー玉がダンジョンコアへ吸い込まれるアニメーション
@@ -389,7 +412,7 @@ export class RaiderSystem {
         this.bursts.splice(i, 1)
       } else {
         b.mesh.scale.setScalar(0.6 + p * 2.1)
-        ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.9
+        ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.92
       }
     }
 
@@ -426,16 +449,15 @@ export class RaiderSystem {
     const spec = CHAMBER_SPEC[ch.kind]
     if (spec.pattern === 'none') return true
 
-    // 部屋固有ダメージ（侵入者のタイプによる相性バリエーション）
-    let dmg = spec.dmg
-    if (r.role === 'warrior' && spec.pattern === 'physical') dmg = Math.round(dmg * 0.82)
-    if (r.role === 'warrior' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.2)
+    const lvMul = CHAMBER_LEVEL_MUL[ch.level]
+    let dmg = Math.round(spec.dmg * lvMul)
+    if (r.role === 'knight' && spec.pattern === 'physical') dmg = Math.round(dmg * 0.8)
+    if (r.role === 'knight' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.25)
     if (r.role === 'mage' && (spec.pattern === 'drain' || spec.pattern === 'boss')) dmg = Math.round(dmg * 1.25)
-    if (r.role === 'rogue' && spec.pattern === 'lure') dmg = Math.round(dmg * 1.2)
+    if ((r.role === 'rogue' || r.role === 'explorer') && spec.pattern === 'lure') dmg = Math.round(dmg * 1.2)
 
-    // 現在の方針に合致する部屋ならエネルギー・ゴールド +20% ボーナス！
     const boosted = POLICY_SPEC[policy].boostPatterns.includes(spec.pattern)
-    const mul = boosted ? 1.2 : 1.0
+    const mul = (boosted ? 1.2 : 1.0) * lvMul
     const gainGold = Math.round(spec.gold * mul)
     const gainEnergy = Math.round(spec.energy * mul)
 
@@ -447,37 +469,78 @@ export class RaiderSystem {
     this.spawnSparks(r.x, r.y, r.layer, spec.fxColor, highQuality ? 5 : 2)
 
     const defeated = r.hp <= 0
+    const leveledUp = grantChamberXp(ch, defeated ? 2 : 1, defeated)
+    if (leveledUp) this.totalLevelUps++
+
+    const z = r.layer === 0 ? NEST_D * 0.72 : -NEST_D * 0.28
+    const popups: PopupHint[] = []
+    if (leveledUp) {
+      popups.push({
+        x: ch.x,
+        y: ch.floorY + ch.ry * 0.85,
+        z,
+        layer: r.layer,
+        text: `${spec.name} Lv.${ch.level}!`,
+        color: '#ffe27a',
+        big: true,
+      })
+    }
+
     if (defeated) {
-      const bonus = Math.round((ROLE_SPEC[r.role].reward + gainEnergy) * (boosted ? 1.15 : 1.0))
+      const roleSpec = RAIDER_ROLE_SPEC[r.role]
+      const bonus = Math.round((roleSpec.reward + gainEnergy) * (boosted ? 1.15 : 1.0))
+      this.totalGold += roleSpec.goldDrop
       this.totalDefeated++
-      this.spawnOrbs(r.x, r.y, r.layer, core, 4, bonus, '#d8a6ff')
-      this.spawnSparks(r.x, r.y, r.layer, '#d8a6ff', highQuality ? 7 : 3)
+      this.spawnOrbs(r.x, r.y, r.layer, core, 5, bonus, '#d8a6ff')
+      this.spawnSparks(r.x, r.y, r.layer, '#d8a6ff', highQuality ? 8 : 3)
+      popups.push({
+        x: r.x,
+        y: r.y + 0.85,
+        z,
+        layer: r.layer,
+        text: `撃破 +${bonus}E`,
+        color: '#e6b8ff',
+        big: true,
+      })
       onEvent({
         pattern: spec.pattern,
         roomName: spec.name,
         raiderName: r.name,
         defeated: true,
+        leveledUp,
+        roomLevel: ch.level,
         energy: bonus,
-        gold: gainGold,
-        message: `${r.name}を「${spec.name}」で撃退！（${spec.actionText} / +${bonus}E）`,
+        gold: gainGold + roleSpec.goldDrop,
+        message: `${r.name}を「${spec.name} Lv.${ch.level}」で撃退！（+${bonus}E / +${gainGold + roleSpec.goldDrop}G）`,
+        popups,
       })
       return false
     }
 
-    // まだ生きているときも部屋から少しずつエネルギー玉を吸い上げる！
-    if (gainEnergy > 0) {
-      const partial = Math.round(gainEnergy * 0.5)
+    const partial = Math.round(gainEnergy * 0.5)
+    if (partial > 0) {
       this.spawnOrbs(r.x, r.y, r.layer, core, 2, partial, spec.fxColor)
-      onEvent({
-        pattern: spec.pattern,
-        roomName: spec.name,
-        raiderName: r.name,
-        defeated: false,
-        energy: partial,
-        gold: gainGold,
-        message: `${r.name}に「${spec.name}」発動：${spec.actionText}`,
-      })
     }
+    popups.push({
+      x: r.x,
+      y: r.y + 0.78,
+      z,
+      layer: r.layer,
+      text: dmg > 0 ? `-${dmg} / +${partial}E` : `+${partial}E +${gainGold}G`,
+      color: spec.fxColor,
+    })
+    onEvent({
+      pattern: spec.pattern,
+      roomName: spec.name,
+      raiderName: r.name,
+      defeated: false,
+      leveledUp,
+      roomLevel: ch.level,
+      energy: partial,
+      gold: gainGold,
+      message: `${r.name}に「${spec.name} Lv.${ch.level}」発動：${spec.actionText}`,
+      popups,
+    })
     return true
   }
 
@@ -486,7 +549,6 @@ export class RaiderSystem {
     const cur = layer.chamberById(r.chamberId)
     if (!cur) return
 
-    // 連絡アーチ口（Portal）がある部屋なら 45% で手前層⇄奥の層へ移動！
     if (cur.hasPortal && this.rand() < 0.45) {
       const otherIdx: 0 | 1 = r.layer === 0 ? 1 : 0
       const otherLayer = nest.layers[otherIdx]
@@ -504,11 +566,11 @@ export class RaiderSystem {
         r.layer = otherIdx
         r.chamberId = best.id
         r.visited.add(`${otherIdx}:${best.id}`)
-        r.root.removeFromParent()
-        ;(otherIdx === 0 ? this.frontGroup : this.backGroup).add(r.root)
+        r.visual.root.removeFromParent()
+        ;(otherIdx === 0 ? this.frontGroup : this.backGroup).add(r.visual.root)
         r.x = best.x
         r.y = best.floorY + 0.04
-        r.stayTimer = 0.85
+        r.stayTimer = 0.8
         return
       }
     }
@@ -518,7 +580,6 @@ export class RaiderSystem {
       r.stayTimer = 1.0
       return
     }
-    // 未訪問かつより深い部屋を優先して奥へ進む
     const unvisited = nbs.filter((n) => !r.visited.has(`${r.layer}:${n.chamber.id}`))
     const pool = unvisited.length ? unvisited : nbs
     pool.sort((a, b) => a.chamber.floorY - b.chamber.floorY + (this.rand() - 0.5) * 3.0)
@@ -528,7 +589,7 @@ export class RaiderSystem {
     r.visited.add(`${r.layer}:${pick.chamber.id}`)
     r.waypoints = sampleTunnelCurve(pick.tunnel, pick.reverse, 7)
     r.waypoints.push({ x: pick.chamber.x, y: pick.chamber.floorY + 0.04 })
-    r.stayTimer = 0.9
+    r.stayTimer = 0.85
   }
 
   dispose() {

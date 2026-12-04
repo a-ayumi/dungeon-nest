@@ -141,6 +141,36 @@ canvas.addEventListener(
   { passive: false },
 )
 
+const elPopups = document.getElementById('fx-popups')!
+const projVec = new THREE.Vector3()
+
+function flushPopups() {
+  const list = world.drainPopups()
+  if (!list.length) return
+  const wantLayer: 0 | 1 = world.nestMesh.layerView === 'front' ? 0 : 1
+  const w = window.innerWidth
+  const h = window.innerHeight
+  world.diorama.cam.updateMatrixWorld()
+  for (const p of list) {
+    if (p.layer !== wantLayer) continue
+    projVec.set(p.x, p.y, p.z).project(world.diorama.cam)
+    const sx = (projVec.x * 0.5 + 0.5) * w
+    const sy = (-projVec.y * 0.5 + 0.5) * h
+    if (sx < 16 || sx > w - 16 || sy < 48 || sy > h - 120) continue
+    const el = document.createElement('div')
+    el.className = p.big ? 'fx-pop big' : 'fx-pop'
+    el.textContent = p.text
+    el.style.left = `${Math.round(sx)}px`
+    el.style.top = `${Math.round(sy)}px`
+    el.style.color = p.color
+    el.addEventListener('animationend', () => el.remove(), { once: true })
+    elPopups.appendChild(el)
+    while (elPopups.childElementCount > 10) {
+      elPopups.firstElementChild?.remove()
+    }
+  }
+}
+
 function syncHud() {
   const s = world.snapshot()
   elEnergy.textContent = String(s.energy)
@@ -173,6 +203,7 @@ const api = {
   },
   regenerate: (seed?: number) => {
     world.regenerate(seed)
+    elPopups.replaceChildren()
     syncHud()
     world.render(renderer, 0.016)
     return world.snapshot()
@@ -187,6 +218,7 @@ const api = {
     for (let i = 0; i < n; i++) world.update(dt)
     syncHud()
     world.render(renderer, 0.016)
+    flushPopups()
     return world.snapshot()
   },
 }
@@ -210,6 +242,7 @@ function loop(now: number) {
 
   world.update(rawDt)
   world.render(renderer, rawDt)
+  flushPopups()
 
   hudT += rawDt
   if (hudT >= 0.2) {
