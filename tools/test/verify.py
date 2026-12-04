@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DUNGEON NEST 確認スクリプト（2層アリの巣・浅い短通路・縦割りスライス確認・スマホ 390×844 基本の 6 枚撮影）。
+DUNGEON NEST 確認スクリプト（地下クオリティ＆侵入者撃退・エネルギー回収の早送り計測＋スマホ 5 枚撮影）。
 """
 import functools
 import http.server
@@ -29,7 +29,7 @@ def start_server(dist_dir: str):
 
 def main():
     dist_dir = sys.argv[1] if len(sys.argv) > 1 else "dist"
-    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify_slices")
+    out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "out/verify_quality")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     httpd, port = start_server(dist_dir)
@@ -70,43 +70,37 @@ def main():
 
             s0 = page.evaluate("() => window.__dungeon.state()")
 
-            # 1. 手前層（浅い短通路＋連結部屋＋奥壁の連絡アーチ）
-            page.evaluate("() => window.__dungeon.setSlice('front')")
+            # 少し早送り（12 秒）して侵入者たちが迷宮内を探索＆仕掛け発動中の場面を撮る！
+            s12 = page.evaluate("() => window.__dungeon.step(0.1, 120)")
+            page.evaluate("() => window.__dungeon.setLayer('front')")
             page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
-            page.wait_for_timeout(200)
+            page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "01_phone_front.png"))
 
-            # 2. 縦割りビュー（左＝奥の層 / 右＝手前層を 3D 段差で同時表示！）
-            page.evaluate("() => window.__dungeon.setSlice('split')")
-            page.evaluate("() => window.__dungeon.setCamera(-22, 8, 1.0, -7.84)")
-            page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "02_phone_split.png"))
+            # 2. 手前層アップ（振り子罠・鍾乳石・魔方陣・胞子・侵入者のディテール確認）
+            page.evaluate("() => window.__dungeon.setCamera(12, 6, 0.56, -5.8)")
+            page.wait_for_timeout(150)
+            page.screenshot(path=str(out_dir / "02_phone_zoom.png"))
 
-            # 3. 奥の層（手前層を割って奥の迷宮＋巨大コア広間を全面表示）
-            page.evaluate("() => window.__dungeon.setSlice('back')")
+            # 3. 奥の層（魔方陣・結晶洞・巨大ダンジョンコア広間）
+            page.evaluate("() => window.__dungeon.setLayer('back')")
             page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
-            page.wait_for_timeout(200)
+            page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "03_phone_back.png"))
 
-            # 4. アップ（浅い短通路と隣り合う連結部屋＋連絡口アーチのディテール）
-            page.evaluate("() => window.__dungeon.setSlice('front')")
-            page.evaluate("() => window.__dungeon.setCamera(12, 6, 0.56, -5.8)")
-            page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "04_phone_zoom.png"))
+            # 4. 90 秒早送り計測（多様なパターンで撃退・エネルギー回収→自動拡張が機能するか数値確認！）
+            s90 = page.evaluate("() => window.__dungeon.step(0.1, 900)")
+            page.evaluate("() => window.__dungeon.setLayer('front')")
+            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            page.wait_for_timeout(150)
+            page.screenshot(path=str(out_dir / "04_phone_grown.png"))
 
-            # 5. 掘り広げ後（両層あわせてさらに拡張）
-            page.evaluate("() => window.__dungeon.setSlice('split')")
-            s_grown = page.evaluate("() => window.__dungeon.dig(8)")
-            page.evaluate("() => window.__dungeon.setCamera(-20, 7, 1.0, -7.84)")
-            page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "05_phone_grown_split.png"))
-
-            # 6. PC 横画面（縦割りビュー）
+            # 5. PC 横画面（1280×800）
             page.set_viewport_size({"width": 1280, "height": 800})
             page.evaluate("() => window.dispatchEvent(new Event('resize'))")
-            page.evaluate("() => window.__dungeon.setCamera(-20, 7, 1.0, -7.84)")
-            page.wait_for_timeout(250)
-            page.screenshot(path=str(out_dir / "06_pc_split.png"))
+            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            page.wait_for_timeout(200)
+            page.screenshot(path=str(out_dir / "05_pc_front.png"))
 
             browser.close()
     finally:
@@ -116,7 +110,8 @@ def main():
         "errors": errors,
         "webglWarnings": console_warns[:10],
         "t0": s0,
-        "after_dig_8": s_grown,
+        "t12s": s12,
+        "t102s": s90,
         "screenshots": sorted(os.listdir(out_dir)),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
