@@ -161,11 +161,16 @@ body,
   gap: 4px;
 }
 
-#layer-bar,
-#ctrl-bar {
+#layer-bar {
   display: grid;
   grid-template-columns: 1fr 1fr 0.9fr;
   gap: 5px;
+}
+
+#ctrl-bar {
+  display: grid;
+  grid-template-columns: 1.25fr 0.9fr 0.95fr 0.85fr;
+  gap: 4px;
 }
 
 #policy-bar button,
@@ -201,10 +206,24 @@ body,
   color: #f0fcff;
 }
 
+#ctrl-bar button.gold {
+  background: #5c4b22;
+  border-color: #a88a46;
+  color: #e8d8a8;
+  font-size: 11px;
+}
+
+#ctrl-bar button.gold.ready {
+  background: #8a6418;
+  border-color: #ffe068;
+  color: #fff9d8;
+}
+
 #ctrl-bar button.accent {
   background: #7d4c24;
   border-color: #f0b868;
   color: #fff6dc;
+  font-size: 11px;
 }
 
 #ctrl-bar button.sub {

@@ -220,13 +220,7 @@ export class Renderer2D {
       }
     }
 
-    // 1. 空（フラット帯＋境界ディザ）・遠景山脈・中景丘・草皮・Hue-Shifted 地層＋岩クラスター＋法線ベベル
-    const SKY_BANDS: RGB[] = [
-      [56, 86, 134],
-      [74, 112, 158],
-      [104, 146, 184],
-      [148, 184, 206],
-    ]
+    // 1. 遠景山脈・中景丘・草皮・Hue-Shifted 地層＋岩クラスター＋法線ベベル（空は動的昼夜サイクルで描画するため透過）
     for (let py = 0; py < WORLD_PX_H; py++) {
       const wy = (SURFACE_PX - py) / PPU
       for (let px = 0; px < WORLD_PX_W; px++) {
@@ -236,9 +230,8 @@ export class Renderer2D {
 
         const grassTopY = SURFACE_PX - 2 + Math.round(Math.sin(wx * 0.65) * 1.4)
 
-        // 地表より上（空＋遠景山脈＋中景の丘）
+        // 地表より上（遠景山脈＋中景の丘のみベイク、空は透過）
         if (py < grassTopY) {
-          // 遠景山脈シルエット
           const mtnH = 15 + Math.sin(px * 0.045 + 0.6) * 7 + Math.sin(px * 0.11) * 4
           const hillH = 8 + Math.sin(px * 0.06 - 1.2) * 3.5
           if (py >= grassTopY - hillH) {
@@ -252,17 +245,6 @@ export class Renderer2D {
             data[idx] = snow ? 196 : 86
             data[idx + 1] = snow ? 212 : 106
             data[idx + 2] = snow ? 228 : 142
-            data[idx + 3] = 255
-          } else {
-            // 4 段フラット空＋境界だけの狭いディザ帯
-            const t = (py / Math.max(1, grassTopY)) * (SKY_BANDS.length - 1)
-            const b0 = Math.min(SKY_BANDS.length - 1, Math.floor(t))
-            const b1 = Math.min(SKY_BANDS.length - 1, b0 + 1)
-            const frac = t - b0
-            const pick = frac > 0.72 && (frac - 0.72) / 0.28 > bayer ? b1 : b0
-            data[idx] = SKY_BANDS[pick][0]
-            data[idx + 1] = SKY_BANDS[pick][1]
-            data[idx + 2] = SKY_BANDS[pick][2]
             data[idx + 3] = 255
           }
           continue
@@ -395,18 +377,6 @@ export class Renderer2D {
 
   private drawSurfaceStatic(ctx: CanvasRenderingContext2D, nest: AntNest, isBack: boolean) {
     const decor = getDecorSprites()
-
-    // 層になったドット絵の雲（白＋下影水色）
-    const drawCloud = (x: number, y: number, w: number) => {
-      ctx.fillStyle = '#e8f4ff'
-      ctx.fillRect(x, y, w, 3)
-      ctx.fillRect(x + 4, y - 2, w - 8, 2)
-      ctx.fillStyle = '#b4d0e6'
-      ctx.fillRect(x + 1, y + 3, w - 2, 1)
-    }
-    drawCloud(18, 10, 26)
-    drawCloud(112, 7, 20)
-    drawCloud(196, 12, 30)
 
     // 緻密な手打ちドット絵の木（オーク＋松）
     const ent = nest.front.chambers[0]
@@ -713,6 +683,86 @@ export class Renderer2D {
     ctx.restore()
   }
 
+  /** 昼→夕焼け→星空の 2D ピクセル昼夜サイクル（約 90 秒周期）＋ゆっくり流れるドット絵の雲 */
+  private drawDynamicSky(ctx: CanvasRenderingContext2D, t: number): number {
+    // 0 = 昼, 0.5 = 夕焼け, 1 = 星空（なめらかに行き来）
+    const cycle = (Math.sin(t * 0.07 - 0.8) + 1) * 0.5
+    const dayBands: RGB[] = [
+      [56, 86, 134],
+      [74, 112, 158],
+      [104, 146, 184],
+      [148, 184, 206],
+    ]
+    const duskBands: RGB[] = [
+      [62, 46, 94],
+      [118, 66, 102],
+      [194, 104, 88],
+      [238, 168, 104],
+    ]
+    const nightBands: RGB[] = [
+      [18, 20, 44],
+      [26, 30, 62],
+      [38, 42, 82],
+      [54, 58, 98],
+    ]
+
+    const mix = (a: RGB, b: RGB, u: number) =>
+      `rgb(${Math.round(a[0] + (b[0] - a[0]) * u)},${Math.round(a[1] + (b[1] - a[1]) * u)},${Math.round(a[2] + (b[2] - a[2]) * u)})`
+
+    const bandH = Math.ceil(SURFACE_PX / 4)
+    for (let i = 0; i < 4; i++) {
+      let col: string
+      if (cycle < 0.5) {
+        col = mix(dayBands[i], duskBands[i], cycle * 2)
+      } else {
+        col = mix(duskBands[i], nightBands[i], (cycle - 0.5) * 2)
+      }
+      ctx.fillStyle = col
+      ctx.fillRect(0, i * bandH, WORLD_PX_W, bandH + 1)
+    }
+
+    // 星空＆三日月（夜に近づくほどくっきり瞬く）
+    if (cycle > 0.55) {
+      const starAlpha = Math.min(1, (cycle - 0.55) / 0.35)
+      for (let i = 0; i < 24; i++) {
+        const sx = Math.floor(hash2(i * 3.7, 1.1) * (WORLD_PX_W - 6)) + 3
+        const sy = Math.floor(hash2(i * 2.3, 4.9) * (SURFACE_PX - 18)) + 2
+        const tw = Math.sin(t * 3.2 + i * 2.1) > 0.2 ? 1 : 0.45
+        ctx.fillStyle = i % 3 === 0 ? `rgba(255,244,196,${(starAlpha * tw).toFixed(2)})` : `rgba(220,236,255,${(starAlpha * tw).toFixed(2)})`
+        ctx.fillRect(sx, sy, 1, 1)
+      }
+      // 三日月
+      const mx = 224
+      const my = 10
+      ctx.save()
+      ctx.globalAlpha = starAlpha
+      ctx.fillStyle = '#fff2b0'
+      ctx.fillRect(mx, my, 5, 5)
+      ctx.fillStyle = '#181a38'
+      ctx.fillRect(mx + 2, my, 3, 4)
+      ctx.restore()
+    }
+
+    // ゆっくり流れるドット絵の雲
+    const cloudTop = cycle > 0.65 ? '#58628c' : cycle > 0.35 ? '#f6cca8' : '#eaf4ff'
+    const cloudBot = cycle > 0.65 ? '#3c4268' : cycle > 0.35 ? '#c47c78' : '#b2cee6'
+    const clouds = [
+      { x0: 18, y: 10, w: 26, spd: 1.8 },
+      { x0: 112, y: 7, w: 20, spd: 1.3 },
+      { x0: 196, y: 12, w: 30, spd: 2.1 },
+    ]
+    for (const cl of clouds) {
+      const cx = Math.floor(((cl.x0 + t * cl.spd) % (WORLD_PX_W + 40)) - 20)
+      ctx.fillStyle = cloudTop
+      ctx.fillRect(cx, cl.y, cl.w, 3)
+      ctx.fillRect(cx + 4, cl.y - 2, cl.w - 8, 2)
+      ctx.fillStyle = cloudBot
+      ctx.fillRect(cx + 1, cl.y + 3, cl.w - 2, 1)
+    }
+
+    return cycle
+  }
+
   /** 毎フレーム描画 */
   render(
     canvas: HTMLCanvasElement,
@@ -732,11 +782,12 @@ export class Renderer2D {
     const layer = nest.layers[wantLayer]
     const ctx = this.fctx
 
-    // 1. プリベイク背景をコピー
+    // 1. 動的昼夜スカイ＋流れる雲を描き、その上にプリベイク地形を重ねる
     ctx.clearRect(0, 0, WORLD_PX_W, WORLD_PX_H)
+    const skyCycle = this.drawDynamicSky(ctx, t)
     ctx.drawImage(this.layerCache[wantLayer], 0, 0)
 
-    // 1.5 地上の丘に「稼ぎ＆撃退数で勝手に育つ 2D ドット絵の城」を描画！
+    // 1.5 地上の丘に「稼ぎ＆撃退数で勝手に育つ 2D ドット絵の城」を描画（夜は窓が暖かく灯る！）
     const decor = getDecorSprites()
     const score = raiders.totalGold + raiders.totalDefeated * 35
     const castleKey = score >= 1200 ? 'castle3' : score >= 350 ? 'castle2' : 'castle1'
@@ -747,6 +798,9 @@ export class Renderer2D {
 
     // 2. 部屋ごとのアニメーション仕掛け・松明・水滴・極小番人・ランク星
     const lightSpots: { x: number; y: number; r: number; col: string; alpha: number }[] = []
+    if (skyCycle > 0.45) {
+      lightSpots.push({ x: castleX, y: castleY - 5, r: 16, col: '#ffd268', alpha: (skyCycle - 0.45) * 0.65 })
+    }
     for (const ch of layer.chambers) {
       this.drawChamberAnimated(ctx, ch, t, lightSpots)
       // 湿った部屋の天井から落ちる 1px 水滴アニメ
@@ -779,7 +833,7 @@ export class Renderer2D {
       }
     }
 
-    // 3. ドット絵侵入者（歩容・向き・被弾白フラッシュ・倒れアニメ・極小 HP バー）
+    // 3. ドット絵侵入者（歩容・向き・被弾白フラッシュ・倒れアニメ・極小 HP バー・黄金勇者オーラ）
     const rSprites = getRaiderSprites()
     for (const r of raiders.raiders) {
       if (r.layer !== wantLayer) continue
@@ -800,7 +854,7 @@ export class Renderer2D {
       const hop = r.hitFlash > 0 ? Math.round(Math.sin(r.hitFlash * Math.PI) * 3) : 0
       drawPixelSprite(ctx, spr, frame, px, py - hop, r.facing < 0, r.hitFlash > 0.35)
 
-      const bw = 10
+      const bw = r.role === 'goldHero' ? 12 : 10
       const bx = Math.round(px - bw / 2)
       const by = Math.round(py - spr.h - 4 - hop)
       ctx.fillStyle = '#171117'
@@ -808,10 +862,18 @@ export class Renderer2D {
       ctx.fillStyle = '#3d1c20'
       ctx.fillRect(bx, by, bw, 2)
       const fillW = Math.max(1, Math.round((r.hp / r.maxHp) * bw))
-      ctx.fillStyle = r.hp / r.maxHp > 0.4 ? '#ff5e58' : '#ffb84c'
+      ctx.fillStyle = r.role === 'goldHero' ? '#ffe058' : r.hp / r.maxHp > 0.4 ? '#ff5e58' : '#ffb84c'
       ctx.fillRect(bx, by, fillW, 2)
 
-      lightSpots.push({ x: px + r.facing * 3, y: py - 5, r: 13, col: '#ffd27a', alpha: 0.24 })
+      if (r.role === 'goldHero') {
+        const spx = Math.round(px + Math.sin(t * 9 + r.id) * 6)
+        const spy = Math.round(py - 7 + Math.cos(t * 7 + r.id) * 4)
+        ctx.fillStyle = '#fff6b8'
+        ctx.fillRect(spx, spy, 1, 1)
+        lightSpots.push({ x: px, y: py - 6, r: 18, col: '#ffe064', alpha: 0.36 })
+      } else {
+        lightSpots.push({ x: px + r.facing * 3, y: py - 5, r: 13, col: '#ffd27a', alpha: 0.24 })
+      }
     }
 
     // 4. 衝撃リング
@@ -949,6 +1011,18 @@ export class Renderer2D {
       }
 
       case 'inn': {
+        // 石造り暖炉（左奥）＋揺らめく炎＋小さな煙
+        ctx.fillStyle = '#5e5652'
+        ctx.fillRect(cx - 21, fy - 11, 7, 10)
+        ctx.fillStyle = '#241a1c'
+        ctx.fillRect(cx - 19, fy - 6, 4, 5)
+        const fH = 2 + (Math.floor(t * 8 + ch.seed) % 2)
+        ctx.fillStyle = '#ff7e2c'
+        ctx.fillRect(cx - 19, fy - 2 - fH, 4, fH)
+        ctx.fillStyle = '#ffe878'
+        ctx.fillRect(cx - 18, fy - 3, 2, 2)
+        lights.push({ x: cx - 17, y: fy - 5, r: 16, col: '#ff9c38', alpha: 0.22 })
+
         ctx.fillStyle = '#5a3a22'
         ctx.fillRect(cx - 12, fy - 5, 18, 4)
         ctx.fillStyle = '#d44c44'
@@ -972,6 +1046,14 @@ export class Renderer2D {
           ctx.fillStyle = i % 2 === 0 ? '#d44c44' : '#f4e8d0'
           ctx.fillRect(cx - 13 + i * 4, fy - 19, 4, 3)
         }
+        // 揺れる吊り下げ看板（ポーションマーク）
+        const sw = Math.round(Math.sin(t * 2.2 + ch.seed) * 1)
+        ctx.fillStyle = '#4e311c'
+        ctx.fillRect(cx - 17, fy - 16, 1, 2)
+        ctx.fillStyle = '#c88e48'
+        ctx.fillRect(cx - 20 + sw, fy - 14, 7, 5)
+        ctx.fillStyle = '#54c8ff'
+        ctx.fillRect(cx - 18 + sw, fy - 13, 3, 3)
         const cols = ['#ff5e6c', '#54c8ff', '#7ce86a', '#ffd24c']
         cols.forEach((c, i) => {
           ctx.fillStyle = c
@@ -987,6 +1069,17 @@ export class Renderer2D {
         ctx.fillRect(cx - (w >> 1), fy - 5, w, 5)
         ctx.fillStyle = '#4ad8d0'
         ctx.fillRect(cx - (w >> 1) + 2, fy - 4, w - 4, 3)
+        // 竹筒の湯口＋注ぎ落ちるお湯アニメ
+        const bx = cx - (w >> 1) - 2
+        ctx.fillStyle = '#5e9644'
+        ctx.fillRect(bx, fy - 11, 2, 6)
+        ctx.fillRect(bx + 1, fy - 10, 5, 2)
+        const pour = Math.floor(t * 10) % 2
+        ctx.fillStyle = pour === 0 ? '#aef8f4' : '#58e4dc'
+        ctx.fillRect(bx + 5, fy - 9, 1, 5)
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(bx + 4 + pour, fy - 4, 2, 1)
+
         const shim = Math.floor(t * 5) % 4
         ctx.fillStyle = '#aef8f4'
         ctx.fillRect(cx - 8 + shim * 3, fy - 4, 5, 1)
@@ -1079,6 +1172,14 @@ export class Renderer2D {
           ctx.fillRect(sx, fy - 5, 1, 3)
           ctx.fillRect(sx - 1, fy - 3, 3, 1)
         }
+        // 床レールを左右に走る回転ノコギリ！
+        const sawX = cx + Math.round(Math.sin(t * 2.1 + ch.seed) * (w * 0.34))
+        const spin = Math.floor(t * 14) & 1
+        ctx.fillStyle = '#e6eef8'
+        ctx.fillRect(sawX - 2, fy - 6, 5, 4)
+        ctx.fillStyle = '#ff5e58'
+        ctx.fillRect(sawX - (spin ? 3 : 1), fy - 5, spin ? 7 : 3, 1)
+
         const pivotY = fy - Math.round(ryPx * 0.88)
         const ang = Math.sin(t * 2.9 + ch.seed * 0.01) * 0.62
         const bx = cx + Math.round(Math.sin(ang) * 14)
