@@ -1,5 +1,7 @@
 # DUNGEON NEST（2D ドット絵アリの巣ダンジョン）
 
+<img src="docs/media/app_icon.png" alt="DUNGEON NEST アプリアイコン" width="96" align="right" />
+
 スマホ縦画面を基本にした、**純 2D ピクセルアートの「2 層アリの巣」断面ダンジョン**です（不要な 3D をやめ、手打ちドット絵キャラ・ベイヤーディザ地層・2D 加算ライティングで凝った 2D ビジュアル＆超軽量化を実現）。
 
 - **あそぶ（GitHub Pages）**：https://a-ayumi.github.io/dungeon-nest/

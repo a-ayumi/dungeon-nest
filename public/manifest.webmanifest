@@ -1,0 +1,25 @@
+{
+  "name": "DUNGEON NEST",
+  "short_name": "DUNGEON NEST",
+  "description": "2D ピクセルアートの 2 層アリの巣ダンジョン経営シミュレーション",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1b1822",
+  "theme_color": "#1b1822",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
