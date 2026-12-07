@@ -181,6 +181,7 @@ export class Renderer2D {
   private lastVersion = -1
 
   corePulse = 0
+  selectedChamberId: number | null = null
 
   private lastScale = 1
   private lastOffX = 0
@@ -212,6 +213,15 @@ export class Renderer2D {
     return {
       sx: this.lastOffX + px * this.lastScale,
       sy: this.lastOffY + py * this.lastScale,
+    }
+  }
+
+  screenToWorld(sx: number, sy: number): { wx: number; wy: number } {
+    const px = (sx - this.lastOffX) / Math.max(0.01, this.lastScale)
+    const py = (sy - this.lastOffY) / Math.max(0.01, this.lastScale)
+    return {
+      wx: px / PPU - NEST_W / 2,
+      wy: (SURFACE_PX - py) / PPU,
     }
   }
 
@@ -879,6 +889,7 @@ export class Renderer2D {
       const pulse = 0.22 + 0.12 * Math.sin(t * 2.8)
       lightSpots.push({ x: WORLD_PX_W >> 1, y: sealY, r: 16, col: '#ffcf54', alpha: pulse })
     }
+    const resSprites = getResidentSprites()
     for (const ch of nest.chambers) {
       this.drawChamberAnimated(ctx, ch, t, lightSpots)
       // 湿った部屋の天井から落ちる 1px 水滴アニメ
@@ -894,20 +905,81 @@ export class Renderer2D {
           ctx.fillRect(dx, dy, 1, 2)
         }
       }
+      // 配置した番人（guardLevel 1 = 通常番人, 2 = 熟練番人・金の王冠＋オーラ）
+      if (ch.guardLevel > 0) {
+        const gx = Math.round(this.wxToPx(ch.x - ch.rx * 0.44))
+        const gy = Math.round(this.wyToPy(ch.floorY)) - 1
+        const gSpr =
+          ch.kind === 'inn' || ch.kind === 'shop' || ch.kind === 'onsen' || ch.kind === 'treasury'
+            ? resSprites.keeper
+            : ch.kind === 'slime' || ch.kind === 'mushroom'
+              ? resSprites.slime
+              : ch.kind === 'crystal' || ch.kind === 'altar'
+                ? resSprites.wisp
+                : resSprites.sentry
+        const gFrame = Math.floor(t * 3.2 + ch.id) & 1
+        drawPixelSprite(ctx, gSpr, gFrame, gx, gy, false, false)
+        if (ch.guardLevel >= 2) {
+          const cy = gy - gSpr.h - 2 - (gFrame ? 1 : 0)
+          ctx.fillStyle = '#181216'
+          ctx.fillRect(gx - 3, cy - 1, 6, 4)
+          ctx.fillStyle = '#ffe058'
+          ctx.fillRect(gx - 2, cy, 1, 2)
+          ctx.fillRect(gx, cy, 1, 2)
+          ctx.fillRect(gx + 2, cy, 1, 2)
+          ctx.fillRect(gx - 2, cy + 1, 5, 1)
+          lightSpots.push({ x: gx, y: gy - 5, r: 12, col: '#ffe270', alpha: 0.28 })
+        }
+      }
+      // 部屋ランク星（Lv.2〜5 → 最大 4 星）
       if (ch.level > 1) {
         const cx = Math.round(this.wxToPx(ch.x))
         const topY = Math.round(this.wyToPy(ch.floorY + ch.ry * 0.82))
         const stars = ch.level - 1
         for (let i = 0; i < stars; i++) {
-          const sx = cx + Math.round((i - (stars - 1) * 0.5) * 6)
+          const sx = cx + Math.round((i - (stars - 1) * 0.5) * 5)
           const bob = Math.round(Math.sin(t * 4 + i + ch.id) * 1)
           ctx.fillStyle = '#181216'
           ctx.fillRect(sx - 2, topY + bob - 1, 5, 5)
-          ctx.fillStyle = '#ffd858'
+          ctx.fillStyle = ch.level >= 4 ? '#7effe8' : '#ffd858'
           ctx.fillRect(sx - 1, topY + bob, 3, 3)
           ctx.fillStyle = '#fff9d6'
           ctx.fillRect(sx, topY + bob, 1, 1)
         }
+      }
+      // タップ選択中の部屋ハイライト（脈打つ黄金の四隅ブラケット）
+      if (ch.id === this.selectedChamberId) {
+        const cx = Math.round(this.wxToPx(ch.x))
+        const fy = Math.round(this.wyToPy(ch.floorY))
+        const pad = Math.round(Math.sin(t * 6) * 1)
+        const w = Math.round(ch.rx * PPU * 0.88) + pad
+        const h = Math.round(ch.ry * PPU * 0.86) + pad
+        const x0 = cx - w
+        const x1 = cx + w
+        const y0 = fy - h
+        const y1 = fy + 2
+        const arm = 5
+        ctx.fillStyle = '#161018'
+        // 外影
+        ctx.fillRect(x0 - 1, y0 - 1, arm + 2, 3)
+        ctx.fillRect(x0 - 1, y0 - 1, 3, arm + 2)
+        ctx.fillRect(x1 - arm - 1, y0 - 1, arm + 2, 3)
+        ctx.fillRect(x1 - 2, y0 - 1, 3, arm + 2)
+        ctx.fillRect(x0 - 1, y1 - 2, arm + 2, 3)
+        ctx.fillRect(x0 - 1, y1 - arm - 1, 3, arm + 2)
+        ctx.fillRect(x1 - arm - 1, y1 - 2, arm + 2, 3)
+        ctx.fillRect(x1 - 2, y1 - arm - 1, 3, arm + 2)
+        // 黄金ブラケット
+        ctx.fillStyle = '#ffe670'
+        ctx.fillRect(x0, y0, arm, 1)
+        ctx.fillRect(x0, y0, 1, arm)
+        ctx.fillRect(x1 - arm, y0, arm, 1)
+        ctx.fillRect(x1 - 1, y0, 1, arm)
+        ctx.fillRect(x0, y1 - 1, arm, 1)
+        ctx.fillRect(x0, y1 - arm, 1, arm)
+        ctx.fillRect(x1 - arm, y1 - 1, arm, 1)
+        ctx.fillRect(x1 - 1, y1 - arm, 1, arm)
+        lightSpots.push({ x: cx, y: fy - (h >> 1), r: 22, col: '#ffe278', alpha: 0.24 })
       }
     }
 

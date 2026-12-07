@@ -1,6 +1,19 @@
 import './style.css'
 import { World } from './world/World'
-import { FLOOR_H, NEST_H, NEST_W, type DungeonPolicy } from './world/antNest'
+import {
+  CHAMBER_LEVEL_MUL,
+  CHAMBER_SPEC,
+  CHAMBER_UPGRADE_COST,
+  FLOOR_H,
+  GUARD_MUL,
+  GUARD_UPGRADE_COST,
+  MAX_CHAMBER_LEVEL,
+  NEST_H,
+  NEST_W,
+  REMODEL_OPTIONS,
+  type ChamberKind,
+  type DungeonPolicy,
+} from './world/antNest'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const world = new World()
@@ -21,6 +34,7 @@ window.addEventListener('resize', onResize)
 onResize()
 
 let zoomed = false
+let remodelOpen = false
 let targetX = 0
 let targetY = -9.2
 let targetZoom = 1.0
@@ -43,6 +57,35 @@ const elChambers = document.getElementById('v-chambers')!
 const elLog = document.getElementById('log-line')!
 const elPopups = document.getElementById('fx-popups')!
 
+// 部屋タップ管理パネル
+const elRoomPanel = document.getElementById('room-panel')!
+const elRpTitle = document.getElementById('rp-title')!
+const elRpStats = document.getElementById('rp-stats')!
+const btnRpClose = document.getElementById('rp-close')!
+const btnRpLvUp = document.getElementById('rp-lvup') as HTMLButtonElement
+const btnRpGuard = document.getElementById('rp-guard') as HTMLButtonElement
+const btnRpRemodelToggle = document.getElementById('rp-remodel-toggle') as HTMLButtonElement
+const elRpRemodelGrid = document.getElementById('rp-remodel-grid')!
+
+// 改装オプションボタンを 1 回だけ安全に DOM 生成（innerHTML 不使用）
+const remodelBtns = REMODEL_OPTIONS.map((opt) => {
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.dataset.kind = opt.kind
+  btn.textContent = `${opt.label} ${opt.cost}G`
+  btn.title = `${opt.label}（${opt.tag}）`
+  btn.addEventListener('click', () => {
+    const ch = world.selectedChamber()
+    if (!ch) return
+    if (world.remodelChamber(ch.id, opt.kind)) {
+      remodelOpen = false
+    }
+    syncHud()
+  })
+  elRpRemodelGrid.appendChild(btn)
+  return { btn, opt }
+})
+
 function applyPolicy(policy: DungeonPolicy) {
   world.setPolicy(policy)
   policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === policy))
@@ -51,6 +94,31 @@ function applyPolicy(policy: DungeonPolicy) {
 
 policyBtns.forEach((btn) => {
   btn.addEventListener('click', () => applyPolicy(btn.dataset.policy as DungeonPolicy))
+})
+
+btnRpClose.addEventListener('click', () => {
+  world.selectChamber(null)
+  remodelOpen = false
+  syncHud()
+})
+
+btnRpLvUp.addEventListener('click', () => {
+  const ch = world.selectedChamber()
+  if (!ch) return
+  world.upgradeChamber(ch.id)
+  syncHud()
+})
+
+btnRpGuard.addEventListener('click', () => {
+  const ch = world.selectedChamber()
+  if (!ch) return
+  world.assignGuard(ch.id)
+  syncHud()
+})
+
+btnRpRemodelToggle.addEventListener('click', () => {
+  remodelOpen = !remodelOpen
+  syncRoomPanel()
 })
 
 btnUnlock.addEventListener('click', () => {
@@ -88,6 +156,7 @@ btnRegen.addEventListener('click', () => {
   world.regenerate()
   elPopups.replaceChildren()
   zoomed = false
+  remodelOpen = false
   btnZoom.classList.remove('active')
   btnZoom.textContent = 'アップ'
   targetX = 0
@@ -105,16 +174,19 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') world.saveNow()
 })
 
-// スマホ親指操作：ドラッグでパン（上下深層スクロール＋左右移動）、2 本指ピンチ／ホイールでズーム
-const pointers = new Map<number, { x: number; y: number }>()
+// スマホ親指操作：タップで部屋選択、ドラッグでパン、2 本指ピンチ／ホイールでズーム
+const pointers = new Map<number, { x: number; y: number; startX: number; startY: number; moved: boolean }>()
 let lastPinchDist = 0
 
 canvas.addEventListener('pointerdown', (e) => {
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false })
   canvas.setPointerCapture(e.pointerId)
   if (pointers.size === 2) {
     const pts = Array.from(pointers.values())
     lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
+    pts.forEach((pt) => {
+      pt.moved = true
+    })
   }
 })
 
@@ -125,6 +197,9 @@ canvas.addEventListener('pointermove', (e) => {
   const dy = e.clientY - prev.y
   prev.x = e.clientX
   prev.y = e.clientY
+  if (Math.hypot(e.clientX - prev.startX, e.clientY - prev.startY) > 8) {
+    prev.moved = true
+  }
 
   if (pointers.size === 2) {
     const pts = Array.from(pointers.values())
@@ -136,14 +211,34 @@ canvas.addEventListener('pointermove', (e) => {
     return
   }
 
-  targetX = clamp(targetX - dx * 0.022 * targetZoom, -NEST_W * 0.42, NEST_W * 0.42)
-  targetY = clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.2, -0.8)
+  if (prev.moved) {
+    targetX = clamp(targetX - dx * 0.022 * targetZoom, -NEST_W * 0.42, NEST_W * 0.42)
+    targetY = clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.2, -0.8)
+  }
 })
 
 function endPointer(e: PointerEvent) {
+  const info = pointers.get(e.pointerId)
   pointers.delete(e.pointerId)
   if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId)
   if (pointers.size < 2) lastPinchDist = 0
+
+  if (e.type === 'pointerup' && info && !info.moved && pointers.size === 0) {
+    const hit = world.hitTestChamber(e.clientX, e.clientY)
+    if (hit) {
+      if (world.selectedChamberId === hit.id) {
+        world.selectChamber(null)
+        remodelOpen = false
+      } else {
+        world.selectChamber(hit.id)
+        remodelOpen = false
+      }
+    } else {
+      world.selectChamber(null)
+      remodelOpen = false
+    }
+    syncHud()
+  }
 }
 canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
@@ -179,6 +274,69 @@ function flushPopups() {
   }
 }
 
+function syncRoomPanel() {
+  const ch = world.selectedChamber()
+  if (!ch) {
+    elRoomPanel.classList.add('hidden')
+    return
+  }
+  elRoomPanel.classList.remove('hidden')
+  const spec = CHAMBER_SPEC[ch.kind]
+  const gold = world.raiders.totalGold
+  const pct = Math.round(CHAMBER_LEVEL_MUL[ch.level] * GUARD_MUL[ch.guardLevel] * 100)
+  const guardLabel = ch.guardLevel === 2 ? '♛熟練番人' : ch.guardLevel === 1 ? '番人あり' : '番人なし'
+  elRpTitle.textContent = `B${ch.floor}F ${spec.name} Lv.${ch.level}`
+  elRpStats.textContent = `倍率${pct}%・撃退${ch.kills}・${guardLabel}`
+
+  // 直接 LvUP ボタン
+  if (ch.kind === 'entrance') {
+    btnRpLvUp.textContent = '入口は固定'
+    btnRpLvUp.disabled = true
+    btnRpLvUp.classList.remove('ready')
+  } else if (ch.level >= MAX_CHAMBER_LEVEL) {
+    btnRpLvUp.textContent = `Lv.${MAX_CHAMBER_LEVEL} MAX`
+    btnRpLvUp.disabled = true
+    btnRpLvUp.classList.remove('ready')
+  } else {
+    const cost = CHAMBER_UPGRADE_COST[ch.level]
+    btnRpLvUp.textContent = `LvUP ${cost}G`
+    btnRpLvUp.disabled = false
+    btnRpLvUp.classList.toggle('ready', gold >= cost)
+  }
+
+  // 番人配置 / 熟練化ボタン
+  const canManage = ch.kind !== 'entrance' && ch.kind !== 'core'
+  if (!canManage) {
+    btnRpGuard.textContent = '番人不可'
+    btnRpGuard.disabled = true
+    btnRpGuard.classList.remove('ready')
+  } else if (ch.guardLevel >= 2) {
+    btnRpGuard.textContent = '♛番人MAX'
+    btnRpGuard.disabled = true
+    btnRpGuard.classList.remove('ready')
+  } else {
+    const gCost = GUARD_UPGRADE_COST[ch.guardLevel]
+    btnRpGuard.textContent = ch.guardLevel === 0 ? `番人配置 ${gCost}G` : `番人熟練 ${gCost}G`
+    btnRpGuard.disabled = false
+    btnRpGuard.classList.toggle('ready', gold >= gCost)
+  }
+
+  // 改装トグル＆一覧
+  btnRpRemodelToggle.disabled = !canManage
+  btnRpRemodelToggle.classList.toggle('active', canManage && remodelOpen)
+  btnRpRemodelToggle.textContent = canManage && remodelOpen ? '改装 ▴' : '改装 ▾'
+  elRpRemodelGrid.classList.toggle('hidden', !canManage || !remodelOpen)
+
+  if (canManage && remodelOpen) {
+    for (const { btn, opt } of remodelBtns) {
+      const isCur = ch.kind === opt.kind
+      btn.classList.toggle('current', isCur)
+      btn.classList.toggle('ready', !isCur && gold >= opt.cost)
+      btn.disabled = isCur
+    }
+  }
+}
+
 function syncHud() {
   const s = world.snapshot()
   elEnergy.textContent = String(s.energy)
@@ -198,6 +356,7 @@ function syncHud() {
   btnUpgrade.textContent = `強化T${s.dungeonTier} ${s.upgradeCost}G`
   btnUpgrade.classList.toggle('ready', s.gold >= s.upgradeCost)
   policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === s.policy))
+  syncRoomPanel()
 }
 
 const api = {
@@ -207,10 +366,36 @@ const api = {
     applyPolicy(policy)
     world.render(canvas, 0.016)
   },
+  selectRoom: (id: number | null, openRemodel = false) => {
+    world.selectChamber(id)
+    remodelOpen = openRemodel
+    syncHud()
+    world.render(canvas, 0.016)
+    return world.selectedChamber()
+  },
+  upgradeRoom: (id: number) => {
+    const ok = world.upgradeChamber(id)
+    syncHud()
+    world.render(canvas, 0.016)
+    return { ok, chamber: world.nest.chamberById(id), state: world.snapshot() }
+  },
+  assignGuard: (id: number) => {
+    const ok = world.assignGuard(id)
+    syncHud()
+    world.render(canvas, 0.016)
+    return { ok, chamber: world.nest.chamberById(id), state: world.snapshot() }
+  },
+  remodelRoom: (id: number, kind: ChamberKind) => {
+    const ok = world.remodelChamber(id, kind)
+    remodelOpen = false
+    syncHud()
+    world.render(canvas, 0.016)
+    return { ok, chamber: world.nest.chamberById(id), state: world.snapshot() }
+  },
   unlockFloor: () => {
     const ok = world.unlockNextFloor()
-    if (ok) {
-      targetY = clamp(-world.nest.unlockedFloors * FLOOR_H + 2.2, -NEST_H + 1.8, -2.5)
+    if (ok && zoomed) {
+      targetY = clamp(-(world.nest.unlockedFloors - 0.5) * FLOOR_H, -NEST_H + 2.0, -2.2)
       world.camY = targetY
     }
     syncHud()
@@ -224,7 +409,7 @@ const api = {
     return { ok, state: world.snapshot() }
   },
   clearSave: () => world.clearSave(),
-  setCamera: (_azDeg: number, _elDeg: number, zoom = 0.85, y = -3.8) => {
+  setCamera: (_azDeg: number, _elDeg: number, zoom = 1.0, y = -9.2) => {
     targetZoom = zoom
     targetX = 0
     targetY = y
@@ -236,6 +421,7 @@ const api = {
   regenerate: (seed?: number) => {
     world.regenerate(seed)
     elPopups.replaceChildren()
+    remodelOpen = false
     syncHud()
     world.render(canvas, 0.016)
     return world.snapshot()

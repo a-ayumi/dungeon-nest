@@ -131,7 +131,35 @@ export const CHAMBER_SPEC: Record<ChamberKind, ChamberSpec> = {
   core: { name: 'ダンジョンコア', pattern: 'magic', dmg: 36, energy: 32, gold: 12, fxColor: '#d8a6ff', actionText: 'コア防衛波で侵入者を返り討ち' },
 }
 
-export const CHAMBER_LEVEL_MUL = [1, 1, 1.25, 1.55] as const
+export const MAX_CHAMBER_LEVEL = 5
+export const CHAMBER_LEVEL_MUL: readonly number[] = [1, 1, 1.3, 1.65, 2.05, 2.5]
+/** 直接 LvUP コスト（Lv.1→2, 2→3, 3→4, 4→5） */
+export const CHAMBER_UPGRADE_COST: readonly number[] = [0, 45, 90, 170, 310, 0]
+/** 番人倍率（0:なし / 1:番人配置 / 2:熟練番人） */
+export const GUARD_MUL: readonly number[] = [1, 1.25, 1.55]
+/** 番人配置・熟練コスト（0→1, 1→2） */
+export const GUARD_UPGRADE_COST: readonly number[] = [70, 150, 0]
+
+export interface RemodelOption {
+  kind: ChamberKind
+  label: string
+  cost: number
+  tag: string
+}
+
+export const REMODEL_OPTIONS: RemodelOption[] = [
+  { kind: 'trap', label: '罠', cost: 60, tag: '火力' },
+  { kind: 'inn', label: '地下宿', cost: 60, tag: 'G稼ぎ' },
+  { kind: 'shop', label: '売店', cost: 60, tag: 'G特化' },
+  { kind: 'mushroom', label: '毒茸', cost: 70, tag: '毒E' },
+  { kind: 'slime', label: 'スライム', cost: 75, tag: '溶解' },
+  { kind: 'onsen', label: '温泉', cost: 90, tag: '癒し' },
+  { kind: 'treasury', label: '宝物庫', cost: 95, tag: '誘惑G' },
+  { kind: 'lava', label: '溶岩', cost: 110, tag: '高火力' },
+  { kind: 'crystal', label: '結晶洞', cost: 110, tag: 'E特化' },
+  { kind: 'altar', label: '魔方陣', cost: 120, tag: '魔力' },
+  { kind: 'boss', label: '守護者', cost: 140, tag: '最強' },
+]
 
 export interface Chamber {
   id: number
@@ -143,7 +171,8 @@ export interface Chamber {
   kind: ChamberKind
   torch: boolean
   seed: number
-  level: 1 | 2 | 3
+  level: 1 | 2 | 3 | 4 | 5
+  guardLevel: 0 | 1 | 2
   xp: number
   kills: number
 }
@@ -152,8 +181,11 @@ export function grantChamberXp(ch: Chamber, amount: number, killed: boolean): bo
   ch.xp += amount
   if (killed) ch.kills++
   const prev = ch.level
-  if (ch.xp >= 10) ch.level = 3
-  else if (ch.xp >= 4) ch.level = 2
+  // 自動熟練は Lv.3 まで（Lv.4〜5 はタップ直接投資で育成！）
+  if (ch.level < 3) {
+    if (ch.xp >= 12) ch.level = 3
+    else if (ch.xp >= 5 && ch.level < 2) ch.level = 2
+  }
   return ch.level > prev
 }
 
@@ -333,6 +365,35 @@ export class AntNest {
     this.generateInitial()
   }
 
+  /** タップ座標 (wx, wy) に最も近い部屋をヒットテスト */
+  chamberAt(wx: number, wy: number): Chamber | null {
+    let best: Chamber | null = null
+    let bestD = Infinity
+    for (const c of this.chambers) {
+      const cy = c.floorY + c.ry * 0.48
+      const dx = (wx - c.x) / (c.rx * 1.15)
+      const dy = (wy - cy) / (c.ry * 0.85)
+      const d = dx * dx + dy * dy
+      if (d <= 1.2 && d < bestD) {
+        bestD = d
+        best = c
+      }
+    }
+    return best
+  }
+
+  /** 指定した部屋を別の種類へ改装する（入口・コアは改装不可） */
+  remodelChamber(id: number, newKind: ChamberKind): Chamber | null {
+    const ch = this.chamberById(id)
+    if (!ch || ch.kind === 'entrance' || ch.kind === 'core' || ch.kind === newKind) return null
+    if (newKind === 'entrance' || newKind === 'core') return null
+    ch.kind = newKind
+    ch.level = Math.max(1, ch.level - 1) as 1 | 2 | 3 | 4 | 5
+    ch.xp = 0
+    this.version++
+    return ch
+  }
+
   private addChamber(x: number, floorY: number, rx: number, ry: number, kind: ChamberKind, torch: boolean): Chamber {
     const c: Chamber = {
       id: this.nextId++,
@@ -345,6 +406,7 @@ export class AntNest {
       torch,
       seed: Math.floor(this.rand() * 1e7),
       level: 1,
+      guardLevel: 0,
       xp: 0,
       kills: 0,
     }

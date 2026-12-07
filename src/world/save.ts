@@ -1,15 +1,28 @@
-import { MAX_FLOORS, type DungeonPolicy } from './antNest'
+import {
+  CHAMBER_SPEC,
+  MAX_CHAMBER_LEVEL,
+  MAX_FLOORS,
+  type ChamberKind,
+  type DungeonPolicy,
+} from './antNest'
 
 /**
- * 自動セーブ＆オフライン進行モジュール（localStorage・縦階層版 v2）。
+ * 自動セーブ＆オフライン進行モジュール（localStorage・部屋育成・改装対応 v3）。
  * 読み込んだデータは一切信用せず、すべての項目を型・範囲検査して安全に復元する。
  */
 
-const SAVE_KEY = 'dungeon_nest_save_v2'
+const SAVE_KEY = 'dungeon_nest_save_v3'
 const VALID_POLICIES: DungeonPolicy[] = ['balanced', 'traps', 'arcane', 'hosp']
 
+export interface ChamberModSave {
+  id: number
+  kind: ChamberKind
+  level: 1 | 2 | 3 | 4 | 5
+  guardLevel: 0 | 1 | 2
+}
+
 export interface SavePayload {
-  v: 2
+  v: 3
   seed: number
   policy: DungeonPolicy
   unlockedFloors: number
@@ -19,6 +32,7 @@ export interface SavePayload {
   totalDefeated: number
   dungeonTier: number
   extraChambers: number
+  chamberMods: ChamberModSave[]
   savedAt: number
 }
 
@@ -41,9 +55,9 @@ export function loadGameState(): SavePayload | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
     const raw = window.localStorage.getItem(SAVE_KEY)
-    if (!raw || raw.length > 4096) return null
+    if (!raw || raw.length > 16384) return null
     const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || parsed.v !== 2) return null
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 3) return null
 
     const policy = VALID_POLICIES.includes(parsed.policy as DungeonPolicy)
       ? (parsed.policy as DungeonPolicy)
@@ -52,8 +66,24 @@ export function loadGameState(): SavePayload | null {
     const totalEnergy = clampInt(parsed.totalEnergy, 0, 10_000_000, 0)
     const spentEnergy = clampInt(parsed.spentEnergy, 0, totalEnergy, 0)
 
+    const chamberMods: ChamberModSave[] = []
+    if (Array.isArray(parsed.chamberMods)) {
+      for (const item of parsed.chamberMods.slice(0, 48)) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const kind = rec.kind as ChamberKind
+        if (typeof kind !== 'string' || !(kind in CHAMBER_SPEC)) continue
+        chamberMods.push({
+          id: clampInt(rec.id, 1, 999, 0),
+          kind,
+          level: clampInt(rec.level, 1, MAX_CHAMBER_LEVEL, 1) as 1 | 2 | 3 | 4 | 5,
+          guardLevel: clampInt(rec.guardLevel, 0, 2, 0) as 0 | 1 | 2,
+        })
+      }
+    }
+
     return {
-      v: 2,
+      v: 3,
       seed: clampInt(parsed.seed, 1, 999999, 2026),
       policy,
       unlockedFloors: clampInt(parsed.unlockedFloors, 1, MAX_FLOORS, 1),
@@ -62,7 +92,8 @@ export function loadGameState(): SavePayload | null {
       spentEnergy,
       totalDefeated: clampInt(parsed.totalDefeated, 0, 1_000_000, 0),
       dungeonTier: clampInt(parsed.dungeonTier, 1, 50, 1),
-      extraChambers: clampInt(parsed.extraChambers, 0, 34, 0),
+      extraChambers: clampInt(parsed.extraChambers, 0, 38, 0),
+      chamberMods,
       savedAt: clampInt(parsed.savedAt, 0, Date.now() + 60_000, Date.now()),
     }
   } catch {

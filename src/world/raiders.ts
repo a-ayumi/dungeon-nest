@@ -2,6 +2,7 @@ import {
   AntNest,
   CHAMBER_LEVEL_MUL,
   CHAMBER_SPEC,
+  GUARD_MUL,
   POLICY_SPEC,
   grantChamberXp,
   sampleTunnelCurve,
@@ -318,6 +319,12 @@ export class RaiderSystem {
     }
   }
 
+  /** 部屋の強化・番人配置・改装時にキラキラエフェクトを出す */
+  spawnRoomFx(x: number, y: number, color: string) {
+    this.spawnBurst(x, y, color)
+    this.spawnSparks(x, y, color, 8)
+  }
+
   private triggerRoomGimmick(
     r: Raider,
     nest: AntNest,
@@ -333,7 +340,8 @@ export class RaiderSystem {
     if (spec.pattern === 'none') return true
 
     const tierMul = 1 + (Math.max(1, dungeonTier) - 1) * 0.25
-    const lvMul = CHAMBER_LEVEL_MUL[ch.level] * tierMul
+    const guardMul = GUARD_MUL[ch.guardLevel] ?? 1
+    const lvMul = (CHAMBER_LEVEL_MUL[ch.level] ?? 1) * tierMul * guardMul
     let dmg = Math.round(spec.dmg * lvMul)
     if ((r.role === 'knight' || r.role === 'goldHero') && spec.pattern === 'physical') dmg = Math.round(dmg * 0.82)
     if (r.role === 'knight' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.25)
