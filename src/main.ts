@@ -1,7 +1,6 @@
 import './style.css'
 import { World } from './world/World'
-import { NEST_H, NEST_W, type DungeonPolicy } from './world/antNest'
-import type { LayerView } from './world/renderer2d'
+import { FLOOR_H, NEST_H, NEST_W, type DungeonPolicy } from './world/antNest'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const world = new World()
@@ -23,7 +22,7 @@ onResize()
 
 let zoomed = false
 let targetX = 0
-let targetY = -NEST_H * 0.48
+let targetY = -9.2
 let targetZoom = 1.0
 
 world.camX = targetX
@@ -31,9 +30,9 @@ world.camY = targetY
 world.camZoom = targetZoom
 
 const policyBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#policy-bar button[data-policy]'))
-const layerBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#layer-bar button[data-layer]'))
-const btnZoom = document.getElementById('btn-zoom')!
+const btnUnlock = document.getElementById('btn-unlock')!
 const btnUpgrade = document.getElementById('btn-upgrade')!
+const btnZoom = document.getElementById('btn-zoom')!
 const btnDig = document.getElementById('btn-dig')!
 const btnRegen = document.getElementById('btn-regen')!
 const btnQual = document.getElementById('btn-qual')!
@@ -54,14 +53,12 @@ policyBtns.forEach((btn) => {
   btn.addEventListener('click', () => applyPolicy(btn.dataset.policy as DungeonPolicy))
 })
 
-function applyLayer(view: LayerView) {
-  world.setLayerView(view)
-  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === view))
+btnUnlock.addEventListener('click', () => {
+  const ok = world.unlockNextFloor()
+  if (ok && zoomed) {
+    targetY = clamp(-(world.nest.unlockedFloors - 0.5) * FLOOR_H, -NEST_H + 2.0, -2.2)
+  }
   syncHud()
-}
-
-layerBtns.forEach((btn) => {
-  btn.addEventListener('click', () => applyLayer(btn.dataset.layer as LayerView))
 })
 
 btnZoom.addEventListener('click', () => {
@@ -69,13 +66,13 @@ btnZoom.addEventListener('click', () => {
   btnZoom.classList.toggle('active', zoomed)
   btnZoom.textContent = zoomed ? '全体へ' : 'アップ'
   if (zoomed) {
-    targetZoom = 0.54
+    targetZoom = 0.56
     targetX = 0
-    targetY = -5.4
+    targetY = clamp(-(world.nest.unlockedFloors - 0.5) * FLOOR_H, -NEST_H + 2.0, -2.2)
   } else {
     targetZoom = 1.0
     targetX = 0
-    targetY = -NEST_H * 0.48
+    targetY = -9.2
   }
 })
 
@@ -90,6 +87,12 @@ btnDig.addEventListener('click', () => {
 btnRegen.addEventListener('click', () => {
   world.regenerate()
   elPopups.replaceChildren()
+  zoomed = false
+  btnZoom.classList.remove('active')
+  btnZoom.textContent = 'アップ'
+  targetX = 0
+  targetY = -9.2
+  targetZoom = 1.0
   syncHud()
 })
 btnQual.addEventListener('click', () => {
@@ -134,7 +137,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
 
   targetX = clamp(targetX - dx * 0.022 * targetZoom, -NEST_W * 0.42, NEST_W * 0.42)
-  targetY = clamp(targetY + dy * 0.026 * targetZoom, -NEST_H + 1.2, -0.8)
+  targetY = clamp(targetY + dy * 0.028 * targetZoom, -NEST_H + 1.2, -0.8)
 })
 
 function endPointer(e: PointerEvent) {
@@ -157,11 +160,9 @@ canvas.addEventListener(
 function flushPopups() {
   const list = world.drainPopups()
   if (!list.length) return
-  const wantLayer: 0 | 1 = world.renderer2d.layerView === 'front' ? 0 : 1
   const w = window.innerWidth
   const h = window.innerHeight
   for (const p of list) {
-    if (p.layer !== wantLayer) continue
     const { sx, sy } = world.renderer2d.worldToScreen(p.x, p.y)
     if (sx < 16 || sx > w - 16 || sy < 44 || sy > h - 120) continue
     const el = document.createElement('div')
@@ -183,12 +184,20 @@ function syncHud() {
   elEnergy.textContent = String(s.energy)
   elDefeated.textContent = String(s.defeated)
   elGold.textContent = String(s.gold)
-  elChambers.textContent = `${s.frontChambers}+${s.backChambers}`
+  elChambers.textContent = `${s.floorLabel}・${s.chambers}室`
   elLog.textContent = s.lastLog
+  if (s.nextFloorLabel && s.nextFloorCost !== null) {
+    btnUnlock.textContent = `${s.nextFloorLabel}解放 ${s.nextFloorCost}G`
+    btnUnlock.classList.toggle('ready', s.gold >= s.nextFloorCost)
+    btnUnlock.classList.remove('maxed')
+  } else {
+    btnUnlock.textContent = '全層解放済'
+    btnUnlock.classList.remove('ready')
+    btnUnlock.classList.add('maxed')
+  }
   btnUpgrade.textContent = `強化T${s.dungeonTier} ${s.upgradeCost}G`
   btnUpgrade.classList.toggle('ready', s.gold >= s.upgradeCost)
   policyBtns.forEach((b) => b.classList.toggle('active', b.dataset.policy === s.policy))
-  layerBtns.forEach((b) => b.classList.toggle('active', b.dataset.layer === s.layerView))
 }
 
 const api = {
@@ -198,9 +207,15 @@ const api = {
     applyPolicy(policy)
     world.render(canvas, 0.016)
   },
-  setLayer: (view: LayerView) => {
-    applyLayer(view)
+  unlockFloor: () => {
+    const ok = world.unlockNextFloor()
+    if (ok) {
+      targetY = clamp(-world.nest.unlockedFloors * FLOOR_H + 2.2, -NEST_H + 1.8, -2.5)
+      world.camY = targetY
+    }
+    syncHud()
     world.render(canvas, 0.016)
+    return { ok, state: world.snapshot() }
   },
   upgrade: () => {
     const ok = world.upgradeDungeon()
@@ -209,7 +224,7 @@ const api = {
     return { ok, state: world.snapshot() }
   },
   clearSave: () => world.clearSave(),
-  setCamera: (_azDeg: number, _elDeg: number, zoom = 1.0, y = -NEST_H * 0.48) => {
+  setCamera: (_azDeg: number, _elDeg: number, zoom = 0.85, y = -3.8) => {
     targetZoom = zoom
     targetX = 0
     targetY = y

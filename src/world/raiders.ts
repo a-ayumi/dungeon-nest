@@ -12,11 +12,10 @@ import {
 import { RAIDER_ROLE_SPEC, type RaiderRole } from './sprites2d'
 
 /**
- * 純 2D 侵入者＆撃退ポイント化シミュレーション（Three.js 非依存・超軽量）。
+ * 単一縦階層 2D 侵入者＆撃退ポイント化シミュレーション。
  *
- * - 4 種のドット絵侵入者（騎士・盗賊・魔導士・探検家）が地表アリ塚から降りて迷宮を巡回
- * - 10 パターンの部屋仕掛けで被弾フラッシュ＆のけぞり → HP 0 でばったり倒れてエネルギー玉＆火花に変換
- * - 稼働・撃退で部屋が Lv.1 → Lv.2 → Lv.3 へ自動ランクアップ
+ * - 最初は B1F のみなので「少なめ（最大 2 人・約 4.8 秒間隔）・弱め（HP 0.55 倍）」からスタート
+ * - B2F → B5F と深い階層を解放するごとに侵入者の数・強さ・レア黄金勇者の出現率がステップアップ！
  */
 
 interface Waypoint {
@@ -28,9 +27,8 @@ export interface Raider {
   id: number
   name: string
   role: RaiderRole
-  layer: 0 | 1
   chamberId: number
-  visited: Set<string>
+  visited: Set<number>
   hp: number
   maxHp: number
   x: number
@@ -41,7 +39,6 @@ export interface Raider {
   speed: number
   phase: number
   hitFlash: number
-  /** > 0 の間は倒れ演出中（0.52s 後に消滅） */
   dyingTimer: number
 }
 
@@ -57,7 +54,6 @@ export interface EnergyOrb {
   age: number
   energy: number
   color: string
-  layer: 0 | 1
 }
 
 export interface BurstFx {
@@ -66,7 +62,6 @@ export interface BurstFx {
   age: number
   maxAge: number
   color: string
-  layer: 0 | 1
 }
 
 export interface SparkFx {
@@ -77,13 +72,11 @@ export interface SparkFx {
   age: number
   maxAge: number
   color: string
-  layer: 0 | 1
 }
 
 export interface PopupHint {
   x: number
   y: number
-  layer: 0 | 1
   text: string
   color: string
   big?: boolean
@@ -109,7 +102,7 @@ export class RaiderSystem {
   readonly sparks: SparkFx[] = []
 
   private nextId = 1
-  private spawnTimer = 1.0
+  private spawnTimer = 2.0
   private rng = 4242
 
   totalDefeated = 0
@@ -140,25 +133,28 @@ export class RaiderSystem {
     this.orbs.length = 0
     this.bursts.length = 0
     this.sparks.length = 0
-    this.spawnTimer = 0.8
+    this.spawnTimer = 1.8
   }
 
   spawnRaider(nest: AntNest): Raider | null {
-    const ent = nest.front.chambers[0]
+    const ent = nest.chambers[0]
     if (!ent) return null
+    const fSpec = nest.currentFloorSpec()
     const baseRoles: RaiderRole[] = ['knight', 'rogue', 'mage', 'explorer']
-    const spawnRare = this.nextId > 2 && this.rand() < 0.14
+    const rareChance = nest.unlockedFloors >= 2 ? 0.14 : 0.05
+    const spawnRare = this.nextId > 4 && this.rand() < rareChance
     const role: RaiderRole = spawnRare ? 'goldHero' : baseRoles[Math.floor(this.rand() * baseRoles.length)]
     const spec = RAIDER_ROLE_SPEC[role]
+    const scaledHp = Math.max(24, Math.round(spec.hp * fSpec.enemyHpMul))
+
     const raider: Raider = {
       id: this.nextId++,
       name: `${spec.label}#${this.nextId - 1}`,
       role,
-      layer: 0,
       chamberId: ent.id,
-      visited: new Set([`0:${ent.id}`]),
-      hp: spec.hp,
-      maxHp: spec.hp,
+      visited: new Set([ent.id]),
+      hp: scaledHp,
+      maxHp: scaledHp,
       x: ent.x,
       y: 0.45,
       facing: 1,
@@ -166,8 +162,8 @@ export class RaiderSystem {
         { x: ent.x, y: ent.floorY + 0.55 },
         { x: ent.x, y: ent.floorY + 0.04 },
       ],
-      stayTimer: 0.35,
-      speed: spec.speed,
+      stayTimer: 0.45,
+      speed: spec.speed * (nest.unlockedFloors === 1 ? 0.9 : 1.0),
       phase: this.nextId * 1.9,
       hitFlash: 0,
       dyingTimer: 0,
@@ -176,11 +172,11 @@ export class RaiderSystem {
     return raider
   }
 
-  private spawnBurst(x: number, y: number, layer: 0 | 1, color: string) {
-    this.bursts.push({ x, y: y + 0.32, age: 0, maxAge: 0.52, color, layer })
+  private spawnBurst(x: number, y: number, color: string) {
+    this.bursts.push({ x, y: y + 0.32, age: 0, maxAge: 0.52, color })
   }
 
-  private spawnSparks(x: number, y: number, layer: 0 | 1, color: string, count: number) {
+  private spawnSparks(x: number, y: number, color: string, count: number) {
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + this.rand() * 0.7
       const spd = 1.2 + this.rand() * 1.5
@@ -192,12 +188,11 @@ export class RaiderSystem {
         age: 0,
         maxAge: 0.42 + this.rand() * 0.22,
         color,
-        layer,
       })
     }
   }
 
-  private spawnOrbs(x: number, y: number, layer: 0 | 1, core: Chamber, count: number, totalEnergy: number, color: string) {
+  private spawnOrbs(x: number, y: number, core: Chamber, count: number, totalEnergy: number, color: string) {
     const perOrb = Math.max(1, Math.round(totalEnergy / count))
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + this.rand() * 0.6
@@ -209,11 +204,10 @@ export class RaiderSystem {
         vx: Math.cos(ang) * (1.2 + this.rand() * 0.9),
         vy: Math.sin(ang) * (1.1 + this.rand() * 0.8) + 0.85,
         tx: core.x,
-        ty: core.floorY + 0.95,
+        ty: core.floorY + 0.9,
         age: 0,
         energy: perOrb,
         color,
-        layer,
       })
     }
   }
@@ -228,13 +222,14 @@ export class RaiderSystem {
     onOrbAbsorbed?: () => void,
     onRareSpawn?: (r: Raider) => void,
   ) {
-    // 1. 侵入者の自動スポーン（常時 3〜4 人が迷宮内を探索中）
+    // 1. 解放階層に応じたペースで侵入者をスポーン（B1F は最大 2 人・ゆっくり）
+    const fSpec = nest.currentFloorSpec()
     this.spawnTimer -= dt
     const aliveCount = this.raiders.filter((r) => r.dyingTimer <= 0).length
-    if (this.spawnTimer <= 0 && aliveCount < 4) {
+    if (this.spawnTimer <= 0 && aliveCount < fSpec.maxRaiders) {
       const spawned = this.spawnRaider(nest)
       if (spawned && spawned.role === 'goldHero') onRareSpawn?.(spawned)
-      this.spawnTimer = 2.5 + this.rand() * 1.8
+      this.spawnTimer = fSpec.spawnInterval * (0.8 + this.rand() * 0.4)
     }
 
     // 2. 侵入者の移動・被弾フラッシュ・倒れ消滅・部屋ギミック発動
@@ -243,9 +238,7 @@ export class RaiderSystem {
       const r = this.raiders[i]
       if (r.dyingTimer > 0) {
         r.dyingTimer -= dt
-        if (r.dyingTimer <= 0) {
-          this.raiders.splice(i, 1)
-        }
+        if (r.dyingTimer <= 0) this.raiders.splice(i, 1)
         continue
       }
 
@@ -334,8 +327,7 @@ export class RaiderSystem {
     highQuality: boolean,
     onEvent: (ev: HarvestEvent) => void,
   ): boolean {
-    const layer = nest.layers[r.layer]
-    const ch = layer.chamberById(r.chamberId)
+    const ch = nest.chamberById(r.chamberId)
     if (!ch) return true
     const spec = CHAMBER_SPEC[ch.kind]
     if (spec.pattern === 'none') return true
@@ -343,7 +335,7 @@ export class RaiderSystem {
     const tierMul = 1 + (Math.max(1, dungeonTier) - 1) * 0.25
     const lvMul = CHAMBER_LEVEL_MUL[ch.level] * tierMul
     let dmg = Math.round(spec.dmg * lvMul)
-    if ((r.role === 'knight' || r.role === 'goldHero') && spec.pattern === 'physical') dmg = Math.round(dmg * 0.8)
+    if ((r.role === 'knight' || r.role === 'goldHero') && spec.pattern === 'physical') dmg = Math.round(dmg * 0.82)
     if (r.role === 'knight' && spec.pattern === 'dissolve') dmg = Math.round(dmg * 1.25)
     if (r.role === 'mage' && (spec.pattern === 'drain' || spec.pattern === 'boss')) dmg = Math.round(dmg * 1.25)
     if ((r.role === 'rogue' || r.role === 'explorer') && spec.pattern === 'lure') dmg = Math.round(dmg * 1.2)
@@ -357,8 +349,8 @@ export class RaiderSystem {
     r.hitFlash = 1
     this.patternCounts[spec.pattern]++
     this.totalGold += gainGold
-    this.spawnBurst(r.x, r.y, r.layer, spec.fxColor)
-    this.spawnSparks(r.x, r.y, r.layer, spec.fxColor, highQuality ? 6 : 2)
+    this.spawnBurst(r.x, r.y, spec.fxColor)
+    this.spawnSparks(r.x, r.y, spec.fxColor, highQuality ? 6 : 2)
 
     const defeated = r.hp <= 0
     const leveledUp = grantChamberXp(ch, defeated ? 2 : 1, defeated)
@@ -369,7 +361,6 @@ export class RaiderSystem {
       popups.push({
         x: ch.x,
         y: ch.floorY + ch.ry * 0.88,
-        layer: r.layer,
         text: `${spec.name} Lv.${ch.level}!`,
         color: '#ffe27a',
         big: true,
@@ -379,16 +370,16 @@ export class RaiderSystem {
     if (defeated) {
       const roleSpec = RAIDER_ROLE_SPEC[r.role]
       const isRare = Boolean(roleSpec.isRare)
-      const bonus = Math.round((roleSpec.reward + gainEnergy) * (boosted ? 1.15 : 1.0))
-      const dropGold = Math.round(roleSpec.goldDrop * tierMul)
+      const floorBonus = 1 + (nest.unlockedFloors - 1) * 0.2
+      const bonus = Math.round((roleSpec.reward * 0.65 + gainEnergy * 0.65) * floorBonus * (boosted ? 1.15 : 1.0))
+      const dropGold = Math.round(roleSpec.goldDrop * floorBonus * tierMul)
       this.totalGold += dropGold
       this.totalDefeated++
-      this.spawnOrbs(r.x, r.y, r.layer, core, isRare ? 7 : 5, bonus, isRare ? '#ffe066' : '#e4b2ff')
-      this.spawnSparks(r.x, r.y, r.layer, isRare ? '#ffe066' : '#e4b2ff', highQuality ? (isRare ? 12 : 9) : 4)
+      this.spawnOrbs(r.x, r.y, core, isRare ? 7 : 4, bonus, isRare ? '#ffe066' : '#e4b2ff')
+      this.spawnSparks(r.x, r.y, isRare ? '#ffe066' : '#e4b2ff', highQuality ? (isRare ? 12 : 8) : 3)
       popups.push({
         x: r.x,
         y: r.y + 0.88,
-        layer: r.layer,
         text: isRare ? `★黄金撃破 +${bonus}E +${dropGold}G` : `撃破 +${bonus}E`,
         color: isRare ? '#ffe268' : '#e6b8ff',
         big: true,
@@ -410,14 +401,13 @@ export class RaiderSystem {
       return false
     }
 
-    const partial = Math.round(gainEnergy * 0.5)
+    const partial = Math.round(gainEnergy * 0.4)
     if (partial > 0) {
-      this.spawnOrbs(r.x, r.y, r.layer, core, 2, partial, spec.fxColor)
+      this.spawnOrbs(r.x, r.y, core, 2, partial, spec.fxColor)
     }
     popups.push({
       x: r.x,
       y: r.y + 0.78,
-      layer: r.layer,
       text: dmg > 0 ? `-${dmg} / +${partial}E` : `+${partial}E +${gainGold}G`,
       color: spec.fxColor,
     })
@@ -437,48 +427,20 @@ export class RaiderSystem {
   }
 
   private pickNextRoom(r: Raider, nest: AntNest) {
-    const layer = nest.layers[r.layer]
-    const cur = layer.chamberById(r.chamberId)
-    if (!cur) return
-
-    if (cur.hasPortal && this.rand() < 0.45) {
-      const otherIdx: 0 | 1 = r.layer === 0 ? 1 : 0
-      const otherLayer = nest.layers[otherIdx]
-      let best: Chamber | null = null
-      let bestD = Infinity
-      for (const c of otherLayer.chambers) {
-        if (!c.hasPortal) continue
-        const d = Math.hypot(c.x - cur.x, c.floorY - cur.floorY)
-        if (d < bestD) {
-          bestD = d
-          best = c
-        }
-      }
-      if (best && !r.visited.has(`${otherIdx}:${best.id}`)) {
-        r.layer = otherIdx
-        r.chamberId = best.id
-        r.visited.add(`${otherIdx}:${best.id}`)
-        r.x = best.x
-        r.y = best.floorY + 0.04
-        r.stayTimer = 0.8
-        return
-      }
-    }
-
-    const nbs = layer.neighborsOf(r.chamberId)
+    const nbs = nest.neighborsOf(r.chamberId)
     if (!nbs.length) {
       r.stayTimer = 1.0
       return
     }
-    const unvisited = nbs.filter((n) => !r.visited.has(`${r.layer}:${n.chamber.id}`))
+    const unvisited = nbs.filter((n) => !r.visited.has(n.chamber.id))
     const pool = unvisited.length ? unvisited : nbs
     pool.sort((a, b) => a.chamber.floorY - b.chamber.floorY + (this.rand() - 0.5) * 3.0)
     const pick = pool[0]
 
     r.chamberId = pick.chamber.id
-    r.visited.add(`${r.layer}:${pick.chamber.id}`)
+    r.visited.add(pick.chamber.id)
     r.waypoints = sampleTunnelCurve(pick.tunnel, pick.reverse, 7)
     r.waypoints.push({ x: pick.chamber.x, y: pick.chamber.floorY + 0.04 })
-    r.stayTimer = 0.85
+    r.stayTimer = 0.95
   }
 }

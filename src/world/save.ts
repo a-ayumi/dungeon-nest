@@ -1,19 +1,18 @@
-import type { DungeonPolicy } from './antNest'
-import type { LayerView } from './renderer2d'
+import { MAX_FLOORS, type DungeonPolicy } from './antNest'
 
 /**
- * 自動セーブ＆オフライン進行モジュール（localStorage）。
+ * 自動セーブ＆オフライン進行モジュール（localStorage・縦階層版 v2）。
  * 読み込んだデータは一切信用せず、すべての項目を型・範囲検査して安全に復元する。
  */
 
-const SAVE_KEY = 'dungeon_nest_save_v1'
+const SAVE_KEY = 'dungeon_nest_save_v2'
 const VALID_POLICIES: DungeonPolicy[] = ['balanced', 'traps', 'arcane', 'hosp']
 
 export interface SavePayload {
-  v: 1
+  v: 2
   seed: number
   policy: DungeonPolicy
-  layerView: LayerView
+  unlockedFloors: number
   gold: number
   totalEnergy: number
   spentEnergy: number
@@ -44,27 +43,26 @@ export function loadGameState(): SavePayload | null {
     const raw = window.localStorage.getItem(SAVE_KEY)
     if (!raw || raw.length > 4096) return null
     const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) return null
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 2) return null
 
     const policy = VALID_POLICIES.includes(parsed.policy as DungeonPolicy)
       ? (parsed.policy as DungeonPolicy)
       : 'balanced'
-    const layerView: LayerView = parsed.layerView === 'back' ? 'back' : 'front'
 
     const totalEnergy = clampInt(parsed.totalEnergy, 0, 10_000_000, 0)
     const spentEnergy = clampInt(parsed.spentEnergy, 0, totalEnergy, 0)
 
     return {
-      v: 1,
+      v: 2,
       seed: clampInt(parsed.seed, 1, 999999, 2026),
       policy,
-      layerView,
+      unlockedFloors: clampInt(parsed.unlockedFloors, 1, MAX_FLOORS, 1),
       gold: clampInt(parsed.gold, 0, 10_000_000, 0),
       totalEnergy,
       spentEnergy,
       totalDefeated: clampInt(parsed.totalDefeated, 0, 1_000_000, 0),
       dungeonTier: clampInt(parsed.dungeonTier, 1, 50, 1),
-      extraChambers: clampInt(parsed.extraChambers, 0, 26, 0),
+      extraChambers: clampInt(parsed.extraChambers, 0, 34, 0),
       savedAt: clampInt(parsed.savedAt, 0, Date.now() + 60_000, Date.now()),
     }
   } catch {
@@ -95,9 +93,9 @@ export function computeOfflineGain(savedAt: number, dungeonTier: number, totalCh
   const elapsedSec = Math.floor((now - savedAt) / 1000)
   if (elapsedSec < 30) return null
   const capped = Math.min(elapsedSec, 8 * 3600)
-  const rate = (0.14 + totalChambers * 0.008) * (1 + (dungeonTier - 1) * 0.25)
-  const defeated = Math.max(1, Math.floor(capped * rate * 0.25))
-  const energy = Math.round(defeated * 26)
-  const gold = Math.round(defeated * 38)
+  const rate = (0.08 + totalChambers * 0.008) * (1 + (dungeonTier - 1) * 0.25)
+  const defeated = Math.max(1, Math.floor(capped * rate * 0.22))
+  const energy = Math.round(defeated * 20)
+  const gold = Math.round(defeated * 30)
   return { elapsedSec: capped, defeated, energy, gold }
 }

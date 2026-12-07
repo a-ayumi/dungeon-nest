@@ -161,20 +161,20 @@ body,
   gap: 4px;
 }
 
-#layer-bar {
+#action-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr 0.9fr;
+  grid-template-columns: 1.25fr 1.1fr 0.75fr;
   gap: 5px;
 }
 
 #ctrl-bar {
   display: grid;
-  grid-template-columns: 1.25fr 0.9fr 0.95fr 0.85fr;
+  grid-template-columns: 1.15fr 1fr 0.9fr;
   gap: 4px;
 }
 
 #policy-bar button,
-#layer-bar button,
+#action-bar button,
 #ctrl-bar button {
   appearance: none;
   background: rgba(34, 27, 22, 0.9);
@@ -200,23 +200,42 @@ body,
   color: #fff6ff;
 }
 
-#layer-bar button.active {
-  background: #3d6370;
-  border-color: #9be8ff;
-  color: #f0fcff;
+#action-bar button.unlock {
+  background: #334658;
+  border-color: #6f8ea8;
+  color: #cfe6f8;
+  font-size: 11px;
 }
 
-#ctrl-bar button.gold {
+#action-bar button.unlock.ready {
+  background: #1e6e62;
+  border-color: #6effd8;
+  color: #f0fffb;
+}
+
+#action-bar button.unlock.maxed {
+  background: #352e42;
+  border-color: #6e6485;
+  color: #b4aac9;
+}
+
+#action-bar button.gold {
   background: #5c4b22;
   border-color: #a88a46;
   color: #e8d8a8;
   font-size: 11px;
 }
 
-#ctrl-bar button.gold.ready {
+#action-bar button.gold.ready {
   background: #8a6418;
   border-color: #ffe068;
   color: #fff9d8;
+}
+
+#action-bar button.active {
+  background: #3d6370;
+  border-color: #9be8ff;
+  color: #f0fcff;
 }
 
 #ctrl-bar button.accent {
@@ -232,7 +251,7 @@ body,
 }
 
 #policy-bar button:active,
-#layer-bar button:active,
+#action-bar button:active,
 #ctrl-bar button:active {
   transform: translateY(1px);
 }
