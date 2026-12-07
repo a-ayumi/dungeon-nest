@@ -1,6 +1,8 @@
 import {
-  AntLayer,
   AntNest,
+  FLOOR_H,
+  FLOOR_SPECS,
+  MAX_FLOORS,
   NEST_H,
   NEST_W,
   noise2,
@@ -15,7 +17,7 @@ import {
 } from './sprites2d'
 
 /**
- * 2D ピクセルアート・クラフト版レンダラー（ベストプラクティス全面適用）。
+ * 2D ピクセルアート・クラフト版レンダラー（単一断面・縦階層 B1F〜B5F 解放対応）。
  *
  * 取り入れた 2D ピクセルアート設計原則：
  * 1. Hue-Shifted 5 階調ランプ（ハイライトは暖色寄り、影は寒色・紫/藍寄り）
@@ -24,14 +26,13 @@ import {
  * 4. 岩盤ひび割れ・化石（アンモナイト/頭骨）・鉱脈・蜘蛛の巣・吊り鎖・ツタ・水滴の細かい書き込み
  * 5. ぼやけない 3 段階クオンタイズ（段付き）ピクセルライティング
  * 6. 遠景山脈＋中景の丘（稼ぎで育つ城）＋前景のドット絵木・看板・松明の 3 層地表パノラマ
+ * 7. 未解放階層の封印岩盤オーバーレイ＋境界ライン＋南京錠ドットアイコン
  */
-
-export type LayerView = 'front' | 'back'
 
 export const PPU = 20
 export const SURFACE_PX = 54
 export const WORLD_PX_W = Math.round(NEST_W * PPU) // 260
-export const WORLD_PX_H = SURFACE_PX + Math.round(NEST_H * PPU) // 374
+export const WORLD_PX_H = SURFACE_PX + Math.round(NEST_H * PPU) // 454
 
 const BAYER4 = [
   [0, 8, 2, 10],
@@ -146,13 +147,39 @@ function rockCluster(px: number, py: number, cell = 7): { id: number; edge: numb
   return { id: bestId, edge: secondD - bestD, topLit: bestDy < -0.8 }
 }
 
+/** 極小 3x5 ピクセルフォント（左端の B1F〜B5F 階層ラベル用） */
+const MINI_GLYPHS: Record<string, string[]> = {
+  B: ['110', '101', '110', '101', '110'],
+  F: ['111', '100', '110', '100', '100'],
+  '1': ['010', '110', '010', '010', '111'],
+  '2': ['110', '001', '010', '100', '111'],
+  '3': ['110', '001', '010', '001', '110'],
+  '4': ['101', '101', '111', '001', '001'],
+  '5': ['111', '100', '110', '001', '110'],
+}
+
+function drawMiniText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string) {
+  ctx.fillStyle = color
+  let cx = x
+  for (const ch of text) {
+    const g = MINI_GLYPHS[ch]
+    if (g) {
+      for (let r = 0; r < g.length; r++) {
+        for (let c = 0; c < g[r].length; c++) {
+          if (g[r][c] === '1') ctx.fillRect(cx + c, y + r, 1, 1)
+        }
+      }
+    }
+    cx += 4
+  }
+}
+
 export class Renderer2D {
   private readonly frameCanvas: HTMLCanvasElement
   private readonly fctx: CanvasRenderingContext2D
-  private readonly layerCache: [HTMLCanvasElement, HTMLCanvasElement]
+  private readonly terrainCache: HTMLCanvasElement
   private lastVersion = -1
 
-  layerView: LayerView = 'front'
   corePulse = 0
 
   private lastScale = 1
@@ -166,13 +193,9 @@ export class Renderer2D {
     this.fctx = this.frameCanvas.getContext('2d')!
     this.fctx.imageSmoothingEnabled = false
 
-    const c0 = document.createElement('canvas')
-    c0.width = WORLD_PX_W
-    c0.height = WORLD_PX_H
-    const c1 = document.createElement('canvas')
-    c1.width = WORLD_PX_W
-    c1.height = WORLD_PX_H
-    this.layerCache = [c0, c1]
+    this.terrainCache = document.createElement('canvas')
+    this.terrainCache.width = WORLD_PX_W
+    this.terrainCache.height = WORLD_PX_H
   }
 
   wxToPx(wx: number): number {
@@ -198,13 +221,12 @@ export class Renderer2D {
 
   sync(nest: AntNest) {
     if (nest.version === this.lastVersion) return
-    this.bakeLayer(nest, nest.front, this.layerCache[0], false)
-    this.bakeLayer(nest, nest.back, this.layerCache[1], true)
+    this.bakeTerrain(nest, this.terrainCache)
     this.lastVersion = nest.version
   }
 
-  /** ベストプラクティス全面適用：Hue-Shift 5 階調・岩クラスター・法線ベベル・化石・ひび割れ・建築背景をプリベイク */
-  private bakeLayer(nest: AntNest, layer: AntLayer, canvas: HTMLCanvasElement, isBack: boolean) {
+  /** ベストプラクティス全面適用：Hue-Shift 5 階調・岩クラスター・法線ベベル・化石・ひび割れ・階層封印をプリベイク */
+  private bakeTerrain(nest: AntNest, canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d')!
     ctx.imageSmoothingEnabled = false
     const img = ctx.createImageData(WORLD_PX_W, WORLD_PX_H)
@@ -216,7 +238,7 @@ export class Renderer2D {
       const wy = (SURFACE_PX - py) / PPU
       for (let px = 0; px < WORLD_PX_W; px++) {
         const wx = px / PPU - NEST_W / 2
-        sdf[py * WORLD_PX_W + px] = layer.sampleField(wx, wy)
+        sdf[py * WORLD_PX_W + px] = nest.sampleField(wx, wy)
       }
     }
 
@@ -312,7 +334,7 @@ export class Renderer2D {
             }
           } else {
             // 岩盤クラスター（手描き風の岩塊ファセット＋ひび割れ目地）
-            const cl = rockCluster(px + (isBack ? 19 : 0), py, si >= 3 ? 8 : 7)
+            const cl = rockCluster(px, py, si >= 3 ? 8 : 7)
             if (cl.edge < 0.85) {
               tone = 3 // 岩塊どうしの暗い割れ目
             } else if (cl.topLit && cl.id > 0.52) {
@@ -326,9 +348,6 @@ export class Renderer2D {
 
           // 外枠ビネット
           if (px < 3 || px >= WORLD_PX_W - 3 || py >= WORLD_PX_H - 3) {
-            tone = Math.min(4, tone + 1)
-          }
-          if (isBack && tone < 4 && hash2(px, py) > 0.72) {
             tone = Math.min(4, tone + 1)
           }
 
@@ -360,26 +379,97 @@ export class Renderer2D {
     }
     ctx.putImageData(img, 0, 0)
 
-    // 2. 地表の 3 層パノラマ（雲・ドット絵オーク/松の木・草花・看板・アリ塚石門）
-    this.drawSurfaceStatic(ctx, nest, isBack)
+    // 2. 地表の 3 層パノラマ（ドット絵オーク/松の木・草花・看板・アリ塚石門）
+    this.drawSurfaceStatic(ctx, nest)
 
     // 3. 岩盤を走るひび割れ（フィッシャー）＆垂れ下がる木の根ネットワーク
-    this.drawRootsAndCracks(ctx, layer, isBack)
+    this.drawRootsAndCracks(ctx, nest)
 
     // 4. 土中の小石・化石スタンプ（アンモナイト・古代頭骨）・枝分かれ鉱脈クラスター
-    this.drawSubsurfaceDetails(ctx, layer, isBack)
+    this.drawSubsurfaceDetails(ctx, nest)
 
-    // 5. 各部屋の静的建築・自然ディテール（石畳・アーチ柱・鍾乳石・苔・ツタ・蜘蛛の巣・吊り鎖・石門）
-    for (const ch of layer.chambers) {
+    // 5. 各部屋の静的建築・自然ディテール（石畳・アーチ柱・鍾乳石・苔・ツタ・蜘蛛の巣・吊り鎖）
+    for (const ch of nest.chambers) {
       this.drawChamberStatic(ctx, ch)
+    }
+
+    // 6. 階層区切り・左端 B1F〜B5F ピクセルバッジ・未解放の封印岩盤
+    this.drawFloorGuidesAndSeal(ctx, nest)
+  }
+
+  private drawFloorGuidesAndSeal(ctx: CanvasRenderingContext2D, nest: AntNest) {
+    // 1. 未解放階層の暗い封印ベール＋境界の鉄鎖＆南京錠シール
+    if (nest.unlockedFloors < MAX_FLOORS) {
+      const sealY = Math.round(this.wyToPy(nest.unlockedDepthY()))
+      ctx.fillStyle = 'rgba(14, 10, 20, 0.56)'
+      ctx.fillRect(0, sealY, WORLD_PX_W, WORLD_PX_H - sealY)
+
+      // 境界の封印バー（鉄板＋鋲＋黄金ルーン帯）
+      ctx.fillStyle = '#140f18'
+      ctx.fillRect(0, sealY - 2, WORLD_PX_W, 5)
+      ctx.fillStyle = '#4a4256'
+      ctx.fillRect(0, sealY - 1, WORLD_PX_W, 3)
+      ctx.fillStyle = '#7e7492'
+      for (let x = 4; x < WORLD_PX_W - 4; x += 12) {
+        ctx.fillRect(x, sealY - 1, 6, 1)
+      }
+      ctx.fillStyle = '#e8b648'
+      for (let x = 10; x < WORLD_PX_W - 10; x += 24) {
+        ctx.fillRect(x, sealY, 2, 1)
+      }
+
+      // 中央のドット絵「黄金の南京錠」
+      const lx = WORLD_PX_W >> 1
+      const ly = sealY
+      ctx.fillStyle = '#140f18'
+      ctx.fillRect(lx - 6, ly - 5, 12, 11)
+      // 錠前のツル
+      ctx.fillStyle = '#d4d8e4'
+      ctx.fillRect(lx - 3, ly - 4, 6, 1)
+      ctx.fillRect(lx - 3, ly - 3, 1, 3)
+      ctx.fillRect(lx + 2, ly - 3, 1, 3)
+      // 錠前の本体（金）
+      ctx.fillStyle = '#c88c24'
+      ctx.fillRect(lx - 4, ly, 8, 5)
+      ctx.fillStyle = '#ffe066'
+      ctx.fillRect(lx - 3, ly, 6, 1)
+      ctx.fillRect(lx - 3, ly + 1, 2, 3)
+      // 鍵穴
+      ctx.fillStyle = '#1c1218'
+      ctx.fillRect(lx - 1, ly + 1, 2, 2)
+      ctx.fillRect(lx, ly + 3, 1, 1)
+    }
+
+    // 2. 各階層の薄い区切り線＆左端の B1F〜B5F バッジ
+    for (let f = 1; f <= MAX_FLOORS; f++) {
+      const topY = Math.round(this.wyToPy(-(f - 1) * FLOOR_H))
+      const unlocked = f <= nest.unlockedFloors
+      if (f > 1 && unlocked) {
+        // 解放済み階層どうしの控えめな点線区切り
+        ctx.fillStyle = 'rgba(220, 200, 170, 0.16)'
+        for (let x = 22; x < WORLD_PX_W - 6; x += 6) {
+          ctx.fillRect(x, topY, 2, 1)
+        }
+      }
+      // 左端バッジ（16x9px）
+      const bx = 3
+      const by = topY + 4
+      ctx.fillStyle = unlocked ? 'rgba(22, 16, 20, 0.82)' : 'rgba(18, 14, 24, 0.72)'
+      ctx.fillRect(bx, by, 16, 9)
+      ctx.fillStyle = unlocked ? '#b8945a' : '#585068'
+      ctx.fillRect(bx, by, 16, 1)
+      ctx.fillRect(bx, by + 8, 16, 1)
+      ctx.fillRect(bx, by, 1, 9)
+      ctx.fillRect(bx + 15, by, 1, 9)
+      drawMiniText(ctx, FLOOR_SPECS[f - 1].label, bx + 2, by + 2, unlocked ? '#ffe6a2' : '#7a7290')
     }
   }
 
-  private drawSurfaceStatic(ctx: CanvasRenderingContext2D, nest: AntNest, isBack: boolean) {
+  private drawSurfaceStatic(ctx: CanvasRenderingContext2D, nest: AntNest) {
     const decor = getDecorSprites()
 
     // 緻密な手打ちドット絵の木（オーク＋松）
-    const ent = nest.front.chambers[0]
+    const ent = nest.chambers[0]
     const entPx = ent ? Math.round(this.wxToPx(ent.x)) : 130
     const trees: { x: number; kind: 'oak' | 'pine' }[] = [
       { x: 18, kind: 'pine' },
@@ -407,8 +497,8 @@ export class Renderer2D {
       }
     }
 
-    // 手前層のアリ塚＋石組み入口＋案内看板
-    if (ent && !isBack) {
+    // アリ塚＋石組み入口＋案内看板
+    if (ent) {
       const ex = entPx
       const ey = SURFACE_PX - 1
       ctx.fillStyle = '#4c3020'
@@ -429,7 +519,7 @@ export class Renderer2D {
     }
   }
 
-  private drawRootsAndCracks(ctx: CanvasRenderingContext2D, layer: AntLayer, isBack: boolean) {
+  private drawRootsAndCracks(ctx: CanvasRenderingContext2D, nest: AntNest) {
     // 枝分かれして垂れ下がる木の根っこ（2 色濃淡）
     const rootXs = [-5.4, -3.5, -1.8, 1.7, 3.6, 5.3]
     for (let i = 0; i < rootXs.length; i++) {
@@ -453,12 +543,12 @@ export class Renderer2D {
     }
 
     // 岩盤の細いひび割れ（フィッシャー）
-    for (let i = 0; i < 18; i++) {
-      const h1 = hash2(i * 4.3 + (isBack ? 31 : 0), 1.9)
-      const h2 = hash2(i * 6.1, 7.3 + (isBack ? 17 : 0))
+    for (let i = 0; i < 22; i++) {
+      const h1 = hash2(i * 4.3, 1.9)
+      const h2 = hash2(i * 6.1, 7.3)
       const wx = (h1 - 0.5) * (NEST_W - 1.4)
       const wy = -2.0 - h2 * (NEST_H - 3.0)
-      if (layer.sampleField(wx, wy) < 0.45) continue
+      if (nest.sampleField(wx, wy) < 0.45) continue
       let cx = Math.round(this.wxToPx(wx))
       let cy = Math.round(this.wyToPy(wy))
       const dir = h1 > 0.5 ? 1 : -1
@@ -471,16 +561,16 @@ export class Renderer2D {
     }
   }
 
-  private drawSubsurfaceDetails(ctx: CanvasRenderingContext2D, layer: AntLayer, isBack: boolean) {
+  private drawSubsurfaceDetails(ctx: CanvasRenderingContext2D, nest: AntNest) {
     const decor = getDecorSprites()
 
-    // 化石（アンモナイト・古代頭骨）を土中に 5〜6 個埋める！
-    for (let i = 0; i < 12; i++) {
-      const h1 = hash2(i * 7.1 + (isBack ? 41 : 0), 3.3)
-      const h2 = hash2(i * 2.9, 5.7 + (isBack ? 13 : 0))
+    // 化石（アンモナイト・古代頭骨）を土中に散らす
+    for (let i = 0; i < 14; i++) {
+      const h1 = hash2(i * 7.1, 3.3)
+      const h2 = hash2(i * 2.9, 5.7)
       const wx = (h1 - 0.5) * (NEST_W - 1.4)
       const wy = -2.2 - h2 * (NEST_H - 3.4)
-      if (layer.sampleField(wx, wy) < 0.52) continue
+      if (nest.sampleField(wx, wy) < 0.52) continue
       const px = Math.round(this.wxToPx(wx))
       const py = Math.round(this.wyToPy(wy))
       const sp = i % 2 === 0 ? decor.ammonite : decor.skull
@@ -491,15 +581,15 @@ export class Renderer2D {
     }
 
     // 小石クラスター＋深層の枝分かれ鉱脈（シアン・ゴールド・アメジスト）
-    for (let i = 0; i < 46; i++) {
-      const h1 = hash2(i * 3.1 + (isBack ? 20 : 0), 4.7)
-      const h2 = hash2(i * 5.7, 8.3 + (isBack ? 11 : 0))
+    for (let i = 0; i < 56; i++) {
+      const h1 = hash2(i * 3.1, 4.7)
+      const h2 = hash2(i * 5.7, 8.3)
       const wx = (h1 - 0.5) * (NEST_W - 1.1)
       const wy = -1.2 - h2 * (NEST_H - 2.0)
-      if (layer.sampleField(wx, wy) < 0.36) continue
+      if (nest.sampleField(wx, wy) < 0.36) continue
       const px = Math.round(this.wxToPx(wx))
       const py = Math.round(this.wyToPy(wy))
-      if (wy > -8.6) {
+      if (wy > -9.2) {
         // 3 階調の丸い小石クラスター
         ctx.fillStyle = '#2e2424'
         ctx.fillRect(px - 2, py - 1, 6, 4)
@@ -632,22 +722,6 @@ export class Renderer2D {
       ctx.fillStyle = '#6eb452'
       ctx.fillRect(cx - Math.round(rxPx * 0.63), fy - 3, 5, 1)
     }
-
-    // 7. 奥の層との石門ポータルアーチ
-    if (ch.hasPortal) {
-      const px = cx + 8
-      const py = fy
-      ctx.fillStyle = '#140e16'
-      ctx.fillRect(px - 6, py - 13, 12, 13)
-      ctx.fillStyle = '#6c655e'
-      ctx.fillRect(px - 7, py - 12, 2, 12)
-      ctx.fillRect(px + 5, py - 12, 2, 12)
-      ctx.fillRect(px - 6, py - 14, 12, 2)
-      ctx.fillStyle = '#b4aa9a'
-      ctx.fillRect(px - 5, py - 14, 10, 1)
-      ctx.fillStyle = '#b082ff'
-      ctx.fillRect(px - 1, py - 11, 2, 2)
-    }
   }
 
   /** 3 段階クオンタイズ（段付き）ピクセルライティング：ぼやけない本格ドット絵の光輪！ */
@@ -778,14 +852,12 @@ export class Renderer2D {
     this.sync(nest)
     if (this.corePulse > 0) this.corePulse = Math.max(0, this.corePulse - dt * 2.3)
 
-    const wantLayer: 0 | 1 = this.layerView === 'front' ? 0 : 1
-    const layer = nest.layers[wantLayer]
     const ctx = this.fctx
 
     // 1. 動的昼夜スカイ＋流れる雲を描き、その上にプリベイク地形を重ねる
     ctx.clearRect(0, 0, WORLD_PX_W, WORLD_PX_H)
     const skyCycle = this.drawDynamicSky(ctx, t)
-    ctx.drawImage(this.layerCache[wantLayer], 0, 0)
+    ctx.drawImage(this.terrainCache, 0, 0)
 
     // 1.5 地上の丘に「稼ぎ＆撃退数で勝手に育つ 2D ドット絵の城」を描画（夜は窓が暖かく灯る！）
     const decor = getDecorSprites()
@@ -801,7 +873,13 @@ export class Renderer2D {
     if (skyCycle > 0.45) {
       lightSpots.push({ x: castleX, y: castleY - 5, r: 16, col: '#ffd268', alpha: (skyCycle - 0.45) * 0.65 })
     }
-    for (const ch of layer.chambers) {
+    // 未解放階層の南京錠がほのかに脈打つ
+    if (nest.unlockedFloors < MAX_FLOORS) {
+      const sealY = Math.round(this.wyToPy(nest.unlockedDepthY()))
+      const pulse = 0.22 + 0.12 * Math.sin(t * 2.8)
+      lightSpots.push({ x: WORLD_PX_W >> 1, y: sealY, r: 16, col: '#ffcf54', alpha: pulse })
+    }
+    for (const ch of nest.chambers) {
       this.drawChamberAnimated(ctx, ch, t, lightSpots)
       // 湿った部屋の天井から落ちる 1px 水滴アニメ
       if (ch.kind === 'onsen' || ch.kind === 'mushroom' || ch.kind === 'crystal') {
@@ -836,7 +914,6 @@ export class Renderer2D {
     // 3. ドット絵侵入者（歩容・向き・被弾白フラッシュ・倒れアニメ・極小 HP バー・黄金勇者オーラ）
     const rSprites = getRaiderSprites()
     for (const r of raiders.raiders) {
-      if (r.layer !== wantLayer) continue
       const px = this.wxToPx(r.x)
       const py = this.wyToPy(r.y)
       const spr = rSprites[r.role]
@@ -878,7 +955,6 @@ export class Renderer2D {
 
     // 4. 衝撃リング
     for (const b of raiders.bursts) {
-      if (b.layer !== wantLayer) continue
       const p = b.age / b.maxAge
       const bx = Math.round(this.wxToPx(b.x))
       const by = Math.round(this.wyToPy(b.y))
@@ -895,7 +971,6 @@ export class Renderer2D {
 
     // 5. 火花・飛沫ピクセル
     for (const s of raiders.sparks) {
-      if (s.layer !== wantLayer) continue
       const sx = Math.round(this.wxToPx(s.x))
       const sy = Math.round(this.wyToPy(s.y))
       ctx.fillStyle = s.color
@@ -904,7 +979,6 @@ export class Renderer2D {
 
     // 6. コアへ飛ぶエネルギー玉
     for (const o of raiders.orbs) {
-      if (o.layer !== wantLayer) continue
       const ox = Math.round(this.wxToPx(o.x))
       const oy = Math.round(this.wyToPy(o.y))
       const tx = Math.round(this.wxToPx(o.px))

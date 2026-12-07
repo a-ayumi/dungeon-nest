@@ -1,13 +1,13 @@
 import {
   AntNest,
   CHAMBER_SPEC,
-  NEST_H,
+  FLOOR_H,
   POLICY_SPEC,
   type DungeonPolicy,
   type HarvestPattern,
 } from './antNest'
 import { RaiderSystem, type PopupHint } from './raiders'
-import { Renderer2D, type LayerView } from './renderer2d'
+import { Renderer2D } from './renderer2d'
 import {
   clearGameState,
   computeOfflineGain,
@@ -16,16 +16,14 @@ import {
 } from './save'
 
 /**
- * 純 2D ピクセルアート地下ダンジョン統括クラス（Three.js 非依存）。
- * - 2 層アリの巣（手前層 / 奥の層）＋ 4 方針 ＋ 自動セーブ＆オフライン進行
- * - 4 種＋レア黄金勇者のドット絵侵入者 → 10 パターンの部屋仕掛け → 浮遊ポップアップ＆エネルギー玉 → コア鼓動＆自動拡張
- * - 貯まったゴールド（G）でダンジョン全体を強化（dungeonTier）可能！
+ * 純 2D ピクセルアート地下ダンジョン統括クラス（単一断面・縦階層 B1F〜B5F）。
+ * - 最初は B1F の 4 部屋・弱めの敵からゆっくりスタート
+ * - 貯まったエネルギーで現在の解放階層内にゆっくり部屋が自動拡張
+ * - 貯まったゴールド（G）を払って B2F → B3F → B4F → B5F を解放＆迷宮全体強化（Tier）
  */
 
-/** 自動で 1 部屋掘り広がるのに必要なエネルギー */
-export const ENERGY_TO_EXPAND = 75
-/** 初期部屋数（手前 11 + 奥 11） */
-const BASE_CHAMBERS = 22
+/** B1F 初期部屋数 */
+const BASE_CHAMBERS = 4
 
 export interface WorldSnapshot {
   time: number
@@ -33,16 +31,18 @@ export interface WorldSnapshot {
   policy: DungeonPolicy
   dungeonTier: number
   upgradeCost: number
+  unlockedFloors: number
+  floorLabel: string
+  nextFloorLabel: string | null
+  nextFloorCost: number | null
   energy: number
+  expandCost: number
   gold: number
   defeated: number
   levelUps: number
   activeRaiders: number
-  frontChambers: number
-  backChambers: number
   chambers: number
   tunnels: number
-  layerView: LayerView
   patternCounts: Record<HarvestPattern, number>
   lastLog: string
   highQuality: boolean
@@ -60,11 +60,11 @@ export class World {
   policy: DungeonPolicy = 'balanced'
   dungeonTier = 1
   simTime = 0
-  lastLog = '侵入者が迷宮へ入ってきました…方針を選んでエネルギーを集めよう！'
+  lastLog = 'B1F（4部屋）からスタート！G を貯めて下の階層を解放しよう'
 
   highQuality = true
   camX = 0
-  camY = -NEST_H * 0.48
+  camY = -9.2
   camZoom = 1.0
 
   constructor() {
@@ -77,8 +77,34 @@ export class World {
     return Math.max(0, this.raiders.totalEnergy - this.spentEnergy)
   }
 
+  /** 部屋が増えるごとに必要エネルギーがゆっくり増える（序盤から急激に増えすぎない） */
+  expandCost(): number {
+    return 180 + Math.max(0, this.nest.chambers.length - BASE_CHAMBERS) * 35
+  }
+
   upgradeCost(): number {
     return Math.round(160 * Math.pow(1.65, this.dungeonTier - 1))
+  }
+
+  /** ゴールド（G）を払って次の地下階層（B2F〜B5F）を解放！ */
+  unlockNextFloor(): boolean {
+    const next = this.nest.nextFloorSpec()
+    if (!next) {
+      this.lastLog = 'すでに最下層（B5F）まで解放済みです！'
+      return false
+    }
+    if (this.raiders.totalGold < next.unlockCost) {
+      this.lastLog = `${next.label}解放にはあと ${next.unlockCost - this.raiders.totalGold}G 必要です（現在 ${this.raiders.totalGold}G）`
+      return false
+    }
+    this.raiders.totalGold -= next.unlockCost
+    const unlocked = this.nest.unlockNextFloor(this.policy)
+    if (!unlocked) return false
+    this.renderer2d.sync(this.nest)
+    this.renderer2d.pulseCore(1.4)
+    this.saveNow()
+    this.lastLog = `${unlocked.floorSpec.label}「${unlocked.floorSpec.name}」を解放！岩盤が割れ迷宮が下へ伸びました！`
+    return true
   }
 
   /** 貯まったゴールド（G）で迷宮の仕掛け全体を強化（ダメージ・回収 +25% ずつ上昇） */
@@ -101,17 +127,21 @@ export class World {
     if (!saved) return
     this.policy = saved.policy
     this.dungeonTier = saved.dungeonTier
-    this.nest.regenerate(saved.seed, saved.policy)
-    for (let i = 0; i < saved.extraChambers; i++) {
-      this.nest.expandOne(undefined, saved.policy)
+    this.nest.regenerate(saved.seed)
+    for (let f = 1; f < saved.unlockedFloors; f++) {
+      this.nest.unlockNextFloor(saved.policy)
     }
-    this.renderer2d.layerView = saved.layerView
+    const baseAfterFloors = this.nest.chambers.length
+    const toDig = Math.max(0, saved.extraChambers - Math.max(0, baseAfterFloors - BASE_CHAMBERS))
+    for (let i = 0; i < toDig; i++) {
+      this.nest.expandOne(saved.policy)
+    }
     this.raiders.totalGold = saved.gold
     this.raiders.totalEnergy = saved.totalEnergy
     this.spentEnergy = saved.spentEnergy
     this.raiders.totalDefeated = saved.totalDefeated
 
-    const offline = computeOfflineGain(saved.savedAt, this.dungeonTier, this.nest.totalChambers())
+    const offline = computeOfflineGain(saved.savedAt, this.dungeonTier, this.nest.chambers.length)
     if (offline) {
       this.raiders.totalDefeated += offline.defeated
       this.raiders.totalEnergy += offline.energy
@@ -119,22 +149,22 @@ export class World {
       const mins = Math.max(1, Math.round(offline.elapsedSec / 60))
       this.lastLog = `おかえりなさい！留守の ${mins} 分で ${offline.defeated} 人撃退（+${offline.energy}E / +${offline.gold}G）`
     } else {
-      this.lastLog = `前回の迷宮（#${saved.seed} / Tier.${this.dungeonTier}）を復元しました！`
+      this.lastLog = `前回の迷宮（${this.nest.currentFloorSpec().label} / Tier.${this.dungeonTier}）を復元しました！`
     }
   }
 
   saveNow() {
     saveGameState({
-      v: 1,
+      v: 2,
       seed: this.nest.seed,
       policy: this.policy,
-      layerView: this.renderer2d.layerView,
+      unlockedFloors: this.nest.unlockedFloors,
       gold: this.raiders.totalGold,
       totalEnergy: this.raiders.totalEnergy,
       spentEnergy: this.spentEnergy,
       totalDefeated: this.raiders.totalDefeated,
       dungeonTier: this.dungeonTier,
-      extraChambers: Math.max(0, this.nest.totalChambers() - BASE_CHAMBERS),
+      extraChambers: Math.max(0, this.nest.chambers.length - BASE_CHAMBERS),
       savedAt: Date.now(),
     })
   }
@@ -155,42 +185,41 @@ export class World {
     this.saveNow()
   }
 
-  setLayerView(view: LayerView) {
-    this.renderer2d.layerView = view
-    this.lastLog =
-      view === 'front'
-        ? '手前層を表示中（奥壁の石門から奥の層へ続いています）'
-        : '奥の層を表示中（最深部のダンジョンコアがエネルギーを集めています）'
-  }
-
   regenerate(seed?: number) {
     const nextSeed = seed ?? ((this.nest.seed * 1103515245 + 12345) >>> 0) % 999999
-    this.nest.regenerate(nextSeed, this.policy)
+    this.nest.regenerate(nextSeed)
     this.renderer2d.sync(this.nest)
     this.raiders.reset()
+    this.spentEnergy = 0
+    this.dungeonTier = 1
     this.pendingPopups.length = 0
     this.raiders.spawnRaider(this.nest)
     this.saveNow()
-    this.lastLog = `新しい迷宮を生成（#${nextSeed}・方針：${POLICY_SPEC[this.policy].label}）`
+    this.lastLog = `新しい迷宮を生成（#${nextSeed}・B1F 4部屋からスタート）`
   }
 
-  digOnce(forceLayer?: 0 | 1): boolean {
-    const targetLayer: 0 | 1 | undefined =
-      forceLayer ?? (this.renderer2d.layerView === 'front' ? 0 : 1)
-    const ch = this.nest.expandOne(targetLayer, this.policy)
+  digOnce(): boolean {
+    const ch = this.nest.expandOne(this.policy)
     if (!ch) {
-      this.lastLog = '両層ともいっぱいです（ランダムで新しい迷宮を作れます）'
+      const next = this.nest.nextFloorSpec()
+      this.lastLog = next
+        ? `現在の解放階層はいっぱいです！${next.label}を解放（${next.unlockCost}G）するとさらに掘れます`
+        : '全階層いっぱいです（ランダムで新しい迷宮を作れます）'
       return false
     }
     this.renderer2d.sync(this.nest)
     this.saveNow()
-    const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
-    this.lastLog = `方針「${POLICY_SPEC[this.policy].label}」で${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」を拡張！（計 ${this.nest.totalChambers()} 部屋）`
+    this.lastLog = `B${ch.floor}F に「${CHAMBER_SPEC[ch.kind].name}」を拡張！（計 ${this.nest.chambers.length} 部屋）`
     return true
   }
 
   setQuality(high: boolean) {
     this.highQuality = high
+  }
+
+  /** 解放済み階層の中心あたりを映すおすすめ Y 座標 */
+  recommendedCamY(): number {
+    return -Math.max(3.8, this.nest.unlockedFloors * FLOOR_H * 0.52)
   }
 
   update(dt: number) {
@@ -218,7 +247,6 @@ export class World {
         this.pendingPopups.push({
           x: rare.x,
           y: -1.1,
-          layer: 0,
           text: '★黄金勇者 出現!',
           color: '#ffe268',
           big: true,
@@ -226,13 +254,13 @@ export class World {
       },
     )
 
-    if (this.energy >= ENERGY_TO_EXPAND) {
-      const ch = this.nest.expandOne(undefined, this.policy)
+    const need = this.expandCost()
+    if (this.energy >= need) {
+      const ch = this.nest.expandOne(this.policy)
       if (ch) {
-        this.spentEnergy += ENERGY_TO_EXPAND
+        this.spentEnergy += need
         this.renderer2d.sync(this.nest)
-        const layerLabel = ch.layer === 0 ? '手前層' : '奥の層'
-        this.lastLog = `エネルギー達成！${layerLabel}に「${CHAMBER_SPEC[ch.kind].name}」が自動拡張！`
+        this.lastLog = `エネルギー達成！B${ch.floor}F に「${CHAMBER_SPEC[ch.kind].name}」が自動拡張！`
       }
     }
 
@@ -258,22 +286,26 @@ export class World {
   }
 
   snapshot(): WorldSnapshot {
+    const cur = this.nest.currentFloorSpec()
+    const next = this.nest.nextFloorSpec()
     return {
       time: Math.round(this.simTime * 10) / 10,
       seed: this.nest.seed,
       policy: this.policy,
       dungeonTier: this.dungeonTier,
       upgradeCost: this.upgradeCost(),
+      unlockedFloors: this.nest.unlockedFloors,
+      floorLabel: cur.label,
+      nextFloorLabel: next ? next.label : null,
+      nextFloorCost: next ? next.unlockCost : null,
       energy: this.energy,
+      expandCost: this.expandCost(),
       gold: this.raiders.totalGold,
       defeated: this.raiders.totalDefeated,
       levelUps: this.raiders.totalLevelUps,
       activeRaiders: this.raiders.raiders.length,
-      frontChambers: this.nest.front.chambers.length,
-      backChambers: this.nest.back.chambers.length,
-      chambers: this.nest.totalChambers(),
-      tunnels: this.nest.totalTunnels(),
-      layerView: this.renderer2d.layerView,
+      chambers: this.nest.chambers.length,
+      tunnels: this.nest.tunnels.length,
       patternCounts: { ...this.raiders.patternCounts },
       lastLog: this.lastLog,
       highQuality: this.highQuality,

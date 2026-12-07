@@ -70,37 +70,40 @@ def main():
 
             s0 = page.evaluate("() => window.__dungeon.state()")
 
-            # 少し早送り（12 秒）して侵入者たちが迷宮内を探索＆仕掛け発動中の場面を撮る！
+            # 1. B1F 初期（4部屋＋弱め・少なめの侵入者＋下に封印岩盤＆南京錠）
             s12 = page.evaluate("() => window.__dungeon.step(0.1, 120)")
-            page.evaluate("() => window.__dungeon.setLayer('front')")
-            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 1.0, -9.2)")
             page.wait_for_timeout(150)
-            page.screenshot(path=str(out_dir / "01_phone_front.png"))
+            page.screenshot(path=str(out_dir / "01_phone_b1f.png"))
 
-            # 2. 手前層アップ（振り子罠・鍾乳石・魔方陣・胞子・侵入者のディテール確認）
-            page.evaluate("() => window.__dungeon.setCamera(12, 6, 0.56, -5.8)")
+            # 2. B1F アップ（4部屋の細かいドット絵と侵入者）
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 0.56, -2.5)")
             page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "02_phone_zoom.png"))
 
-            # 3. 奥の層（魔方陣・結晶洞・巨大ダンジョンコア広間）
-            page.evaluate("() => window.__dungeon.setLayer('back')")
-            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            # 3. 90 秒早送り（ゆっくり拡張＋ゴールド貯蓄）→ B2F をゴールド解放！
+            s102 = page.evaluate("() => window.__dungeon.step(0.1, 900)")
+            u2 = page.evaluate("() => window.__dungeon.unlockFloor()")
+            page.evaluate("() => window.__dungeon.step(0.1, 120)")
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 1.0, -9.2)")
             page.wait_for_timeout(150)
-            page.screenshot(path=str(out_dir / "03_phone_back.png"))
+            page.screenshot(path=str(out_dir / "03_phone_b2f.png"))
 
-            # 4. 90 秒早送り計測（多様なパターンで撃退・エネルギー回収→自動拡張が機能するか数値確認！）
-            s90 = page.evaluate("() => window.__dungeon.step(0.1, 900)")
-            page.evaluate("() => window.__dungeon.setLayer('front')")
-            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            # 4. さらに 240 秒早送り→ B3F（足りれば B4F も）解放して縦に伸びた迷宮を確認！
+            page.evaluate("() => window.__dungeon.step(0.1, 2400)")
+            u3 = page.evaluate("() => window.__dungeon.unlockFloor()")
+            u4 = page.evaluate("() => window.__dungeon.unlockFloor()")
+            s_grown = page.evaluate("() => window.__dungeon.step(0.1, 120)")
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 1.0, -9.2)")
             page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "04_phone_grown.png"))
 
             # 5. PC 横画面（1280×800）
             page.set_viewport_size({"width": 1280, "height": 800})
             page.evaluate("() => window.dispatchEvent(new Event('resize'))")
-            page.evaluate("() => window.__dungeon.setCamera(10, 6, 1.0, -7.84)")
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 1.0, -9.2)")
             page.wait_for_timeout(200)
-            page.screenshot(path=str(out_dir / "05_pc_front.png"))
+            page.screenshot(path=str(out_dir / "05_pc_full.png"))
 
             browser.close()
     finally:
@@ -111,7 +114,11 @@ def main():
         "webglWarnings": console_warns[:10],
         "t0": s0,
         "t12s": s12,
-        "t102s": s90,
+        "t102s_before_b2f": s102,
+        "unlockB2F": u2["ok"],
+        "unlockB3F": u3["ok"],
+        "unlockB4F": u4["ok"],
+        "grown": s_grown,
         "screenshots": sorted(os.listdir(out_dir)),
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

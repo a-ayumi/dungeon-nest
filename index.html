@@ -23,23 +23,22 @@
         <div class="stat"><span class="k">ENERGY</span><strong id="v-energy">0</strong></div>
         <div class="stat"><span class="k">撃退</span><strong id="v-defeated">0</strong></div>
         <div class="stat"><span class="k">G</span><strong id="v-gold">0</strong></div>
-        <div class="stat"><span class="k">部屋</span><strong id="v-chambers">0</strong></div>
+        <div class="stat"><span class="k">階層</span><strong id="v-chambers">B1F・4室</strong></div>
       </header>
       <footer id="hud-bot">
-        <div id="log-line">侵入者が迷宮へ入ってきました…</div>
+        <div id="log-line">B1F（4部屋）からスタート！G を貯めて下の階層を解放しよう</div>
         <div id="policy-bar" role="group" aria-label="方針">
           <button data-policy="balanced" class="active">バランス</button>
           <button data-policy="traps">罠・溶岩</button>
           <button data-policy="arcane">毒・魔力</button>
           <button data-policy="hosp">おもてなし</button>
         </div>
-        <div id="layer-bar" role="group" aria-label="表示層">
-          <button data-layer="front" class="active">手前層</button>
-          <button data-layer="back">奥の層</button>
+        <div id="action-bar" role="group" aria-label="階層解放・強化">
+          <button id="btn-unlock" class="unlock">B2F解放 120G</button>
+          <button id="btn-upgrade" class="gold">強化T1 160G</button>
           <button id="btn-zoom">アップ</button>
         </div>
         <div id="ctrl-bar">
-          <button id="btn-upgrade" class="gold">強化 160G</button>
           <button id="btn-dig" class="accent">＋掘る</button>
           <button id="btn-regen" class="accent">ランダム</button>
           <button id="btn-qual" class="sub">画質:高</button>
