@@ -26,7 +26,22 @@
         <div class="stat"><span class="k">階層</span><strong id="v-chambers">B1F・4室</strong></div>
       </header>
       <footer id="hud-bot">
-        <div id="log-line">B1F（4部屋）からスタート！G を貯めて下の階層を解放しよう</div>
+        <section id="room-panel" class="hidden" aria-label="部屋管理">
+          <div class="room-head">
+            <div class="room-title-wrap">
+              <strong id="rp-title">B1F 部屋</strong>
+              <span id="rp-stats">倍率100%</span>
+            </div>
+            <button id="rp-close" type="button" aria-label="閉じる">✕</button>
+          </div>
+          <div class="room-acts">
+            <button id="rp-lvup" type="button" class="gold">LvUP 45G</button>
+            <button id="rp-guard" type="button" class="guard">番人配置 70G</button>
+            <button id="rp-remodel-toggle" type="button">改装 ▾</button>
+          </div>
+          <div id="rp-remodel-grid" class="hidden"></div>
+        </section>
+        <div id="log-line">B1F（4部屋）からスタート！部屋をタップして強化・改装しよう</div>
         <div id="policy-bar" role="group" aria-label="方針">
           <button data-policy="balanced" class="active">バランス</button>
           <button data-policy="traps">罠・溶岩</button>

@@ -1,8 +1,16 @@
 import {
   AntNest,
+  CHAMBER_LEVEL_MUL,
   CHAMBER_SPEC,
+  CHAMBER_UPGRADE_COST,
   FLOOR_H,
+  GUARD_MUL,
+  GUARD_UPGRADE_COST,
+  MAX_CHAMBER_LEVEL,
   POLICY_SPEC,
+  REMODEL_OPTIONS,
+  type Chamber,
+  type ChamberKind,
   type DungeonPolicy,
   type HarvestPattern,
 } from './antNest'
@@ -16,9 +24,9 @@ import {
 } from './save'
 
 /**
- * 純 2D ピクセルアート地下ダンジョン統括クラス（単一断面・縦階層 B1F〜B5F）。
+ * 純 2D ピクセルアート地下ダンジョン統括クラス（単一断面・縦階層 B1F〜B5F＋部屋経営）。
  * - 最初は B1F の 4 部屋・弱めの敵からゆっくりスタート
- * - 貯まったエネルギーで現在の解放階層内にゆっくり部屋が自動拡張
+ * - 好きな部屋をタップして直接強化（Lv.1〜5）・番人配置（Lv.0〜2）・別の部屋へ改装が可能
  * - 貯まったゴールド（G）を払って B2F → B3F → B4F → B5F を解放＆迷宮全体強化（Tier）
  */
 
@@ -35,6 +43,7 @@ export interface WorldSnapshot {
   floorLabel: string
   nextFloorLabel: string | null
   nextFloorCost: number | null
+  selectedChamberId: number | null
   energy: number
   expandCost: number
   gold: number
@@ -60,7 +69,8 @@ export class World {
   policy: DungeonPolicy = 'balanced'
   dungeonTier = 1
   simTime = 0
-  lastLog = 'B1F（4部屋）からスタート！G を貯めて下の階層を解放しよう'
+  selectedChamberId: number | null = null
+  lastLog = 'B1F（4部屋）からスタート！部屋をタップして強化・改装しよう'
 
   highQuality = true
   camX = 0
@@ -84,6 +94,110 @@ export class World {
 
   upgradeCost(): number {
     return Math.round(160 * Math.pow(1.65, this.dungeonTier - 1))
+  }
+
+  selectedChamber(): Chamber | null {
+    if (this.selectedChamberId === null) return null
+    return this.nest.chamberById(this.selectedChamberId) ?? null
+  }
+
+  selectChamber(id: number | null): Chamber | null {
+    const ch = id !== null ? (this.nest.chamberById(id) ?? null) : null
+    this.selectedChamberId = ch ? ch.id : null
+    this.renderer2d.selectedChamberId = this.selectedChamberId
+    return ch
+  }
+
+  hitTestChamber(sx: number, sy: number): Chamber | null {
+    const { wx, wy } = this.renderer2d.screenToWorld(sx, sy)
+    return this.nest.chamberAt(wx, wy)
+  }
+
+  /** 指定部屋の直接 LvUP（Lv.1〜5） */
+  upgradeChamber(id: number): boolean {
+    const ch = this.nest.chamberById(id)
+    if (!ch || ch.kind === 'entrance') return false
+    if (ch.level >= MAX_CHAMBER_LEVEL) {
+      this.lastLog = `「${CHAMBER_SPEC[ch.kind].name}」はすでに最大 Lv.${MAX_CHAMBER_LEVEL} です`
+      return false
+    }
+    const cost = CHAMBER_UPGRADE_COST[ch.level]
+    if (this.raiders.totalGold < cost) {
+      this.lastLog = `部屋強化にはあと ${cost - this.raiders.totalGold}G 必要です`
+      return false
+    }
+    this.raiders.totalGold -= cost
+    ch.level = (ch.level + 1) as 1 | 2 | 3 | 4 | 5
+    this.raiders.spawnRoomFx(ch.x, ch.floorY + 0.6, '#ffe268')
+    this.pendingPopups.push({
+      x: ch.x,
+      y: ch.floorY + ch.ry * 0.72,
+      text: `★Lv.${ch.level} 強化!`,
+      color: '#ffe878',
+      big: true,
+    })
+    this.saveNow()
+    const pct = Math.round(CHAMBER_LEVEL_MUL[ch.level] * GUARD_MUL[ch.guardLevel] * 100)
+    this.lastLog = `B${ch.floor}F「${CHAMBER_SPEC[ch.kind].name}」を Lv.${ch.level} に強化！（倍率 ${pct}%）`
+    return true
+  }
+
+  /** 指定部屋へ番人を配置 / 熟練化（guardLevel 0→1→2） */
+  assignGuard(id: number): boolean {
+    const ch = this.nest.chamberById(id)
+    if (!ch || ch.kind === 'entrance' || ch.kind === 'core') return false
+    if (ch.guardLevel >= 2) {
+      this.lastLog = `「${CHAMBER_SPEC[ch.kind].name}」の番人はすでに熟練 Lv.2 です`
+      return false
+    }
+    const cost = GUARD_UPGRADE_COST[ch.guardLevel]
+    if (this.raiders.totalGold < cost) {
+      this.lastLog = `番人配置にはあと ${cost - this.raiders.totalGold}G 必要です`
+      return false
+    }
+    this.raiders.totalGold -= cost
+    ch.guardLevel = (ch.guardLevel + 1) as 0 | 1 | 2
+    this.raiders.spawnRoomFx(ch.x - ch.rx * 0.4, ch.floorY + 0.5, ch.guardLevel === 2 ? '#ffe066' : '#7effd4')
+    this.pendingPopups.push({
+      x: ch.x,
+      y: ch.floorY + ch.ry * 0.72,
+      text: ch.guardLevel === 2 ? '♛熟練番人!' : '番人配置!',
+      color: ch.guardLevel === 2 ? '#ffe268' : '#7effd4',
+      big: true,
+    })
+    this.saveNow()
+    this.lastLog =
+      ch.guardLevel === 2
+        ? `B${ch.floor}F「${CHAMBER_SPEC[ch.kind].name}」の番人が熟練 Lv.2 に昇格！（効果 +55%）`
+        : `B${ch.floor}F「${CHAMBER_SPEC[ch.kind].name}」に番人を配置！（効果 +25%）`
+    return true
+  }
+
+  /** 指定部屋を別の種類に改装する */
+  remodelChamber(id: number, kind: ChamberKind): boolean {
+    const ch = this.nest.chamberById(id)
+    if (!ch || ch.kind === 'entrance' || ch.kind === 'core' || ch.kind === kind) return false
+    const opt = REMODEL_OPTIONS.find((o) => o.kind === kind)
+    if (!opt) return false
+    if (this.raiders.totalGold < opt.cost) {
+      this.lastLog = `「${opt.label}」への改装にはあと ${opt.cost - this.raiders.totalGold}G 必要です`
+      return false
+    }
+    this.raiders.totalGold -= opt.cost
+    const updated = this.nest.remodelChamber(id, kind)
+    if (!updated) return false
+    this.renderer2d.sync(this.nest)
+    this.raiders.spawnRoomFx(updated.x, updated.floorY + 0.6, CHAMBER_SPEC[kind].fxColor)
+    this.pendingPopups.push({
+      x: updated.x,
+      y: updated.floorY + updated.ry * 0.72,
+      text: `改装: ${CHAMBER_SPEC[kind].name}!`,
+      color: CHAMBER_SPEC[kind].fxColor,
+      big: true,
+    })
+    this.saveNow()
+    this.lastLog = `B${updated.floor}F の部屋を「${CHAMBER_SPEC[kind].name}」に改装しました！`
+    return true
   }
 
   /** ゴールド（G）を払って次の地下階層（B2F〜B5F）を解放！ */
@@ -136,6 +250,17 @@ export class World {
     for (let i = 0; i < toDig; i++) {
       this.nest.expandOne(saved.policy)
     }
+    for (const mod of saved.chamberMods) {
+      const ch = this.nest.chamberById(mod.id)
+      if (!ch) continue
+      if (ch.kind !== 'entrance' && ch.kind !== 'core' && mod.kind !== 'entrance' && mod.kind !== 'core') {
+        ch.kind = mod.kind
+      }
+      ch.level = mod.level
+      ch.guardLevel = mod.guardLevel
+    }
+    this.nest.version++
+
     this.raiders.totalGold = saved.gold
     this.raiders.totalEnergy = saved.totalEnergy
     this.spentEnergy = saved.spentEnergy
@@ -155,7 +280,7 @@ export class World {
 
   saveNow() {
     saveGameState({
-      v: 2,
+      v: 3,
       seed: this.nest.seed,
       policy: this.policy,
       unlockedFloors: this.nest.unlockedFloors,
@@ -165,6 +290,12 @@ export class World {
       totalDefeated: this.raiders.totalDefeated,
       dungeonTier: this.dungeonTier,
       extraChambers: Math.max(0, this.nest.chambers.length - BASE_CHAMBERS),
+      chamberMods: this.nest.chambers.map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        level: c.level,
+        guardLevel: c.guardLevel,
+      })),
       savedAt: Date.now(),
     })
   }
@@ -188,6 +319,7 @@ export class World {
   regenerate(seed?: number) {
     const nextSeed = seed ?? ((this.nest.seed * 1103515245 + 12345) >>> 0) % 999999
     this.nest.regenerate(nextSeed)
+    this.selectChamber(null)
     this.renderer2d.sync(this.nest)
     this.raiders.reset()
     this.spentEnergy = 0
@@ -298,6 +430,7 @@ export class World {
       floorLabel: cur.label,
       nextFloorLabel: next ? next.label : null,
       nextFloorCost: next ? next.unlockCost : null,
+      selectedChamberId: this.selectedChamberId,
       energy: this.energy,
       expandCost: this.expandCost(),
       gold: this.raiders.totalGold,

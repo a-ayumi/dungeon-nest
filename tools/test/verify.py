@@ -76,20 +76,28 @@ def main():
             page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "01_phone_b1f.png"))
 
-            # 2. B1F アップ（4部屋の細かいドット絵と侵入者）
-            page.evaluate("() => window.__dungeon.setCamera(0, 0, 0.56, -2.5)")
-            page.wait_for_timeout(150)
-            page.screenshot(path=str(out_dir / "02_phone_zoom.png"))
-
-            # 3. 90 秒早送り（ゆっくり拡張＋ゴールド貯蓄）→ B2F をゴールド解放！
+            # 2. 90 秒早送りしてゴールドを貯め、B1F の罠部屋（id=3）をタップ選択＆改装ドロワー展開！
             s102 = page.evaluate("() => window.__dungeon.step(0.1, 900)")
-            u2 = page.evaluate("() => window.__dungeon.unlockFloor()")
-            page.evaluate("() => window.__dungeon.step(0.1, 120)")
+            sel = page.evaluate("() => window.__dungeon.selectRoom(3, true)")
             page.evaluate("() => window.__dungeon.setCamera(0, 0, 1.0, -9.2)")
             page.wait_for_timeout(150)
-            page.screenshot(path=str(out_dir / "03_phone_b2f.png"))
+            page.screenshot(path=str(out_dir / "02_phone_room_panel.png"))
 
-            # 4. さらに 240 秒早送り→ B3F（足りれば B4F も）解放して縦に伸びた迷宮を確認！
+            # 3. 部屋を直接強化（LvUP）＋番人配置＆熟練化（♛）＋宿(id=2)を温泉へ改装＋B2F解放！
+            lv1 = page.evaluate("() => window.__dungeon.upgradeRoom(3)")
+            lv2 = page.evaluate("() => window.__dungeon.upgradeRoom(3)")
+            g1 = page.evaluate("() => window.__dungeon.assignGuard(3)")
+            g2 = page.evaluate("() => window.__dungeon.assignGuard(3)")
+            rm = page.evaluate("() => window.__dungeon.remodelRoom(2, 'onsen')")
+            u2 = page.evaluate("() => window.__dungeon.unlockFloor()")
+            page.evaluate("() => window.__dungeon.selectRoom(3, false)")
+            page.evaluate("() => window.__dungeon.step(0.1, 40)")
+            page.evaluate("() => window.__dungeon.setCamera(0, 0, 0.72, -4.0)")
+            page.wait_for_timeout(150)
+            page.screenshot(path=str(out_dir / "03_phone_managed.png"))
+
+            # 4. さらに 240 秒早送り→ B3F/B4F 解放して縦に伸びた迷宮を確認！
+            page.evaluate("() => window.__dungeon.selectRoom(null)")
             page.evaluate("() => window.__dungeon.step(0.1, 2400)")
             u3 = page.evaluate("() => window.__dungeon.unlockFloor()")
             u4 = page.evaluate("() => window.__dungeon.unlockFloor()")
@@ -114,7 +122,14 @@ def main():
         "webglWarnings": console_warns[:10],
         "t0": s0,
         "t12s": s12,
-        "t102s_before_b2f": s102,
+        "t102s_before_manage": s102,
+        "selectedRoom": sel,
+        "roomLvUp1": lv1["ok"],
+        "roomLvUp2": lv2["ok"],
+        "roomFinalLevel": lv2["chamber"]["level"] if lv2["chamber"] else None,
+        "guardAssign": g1["ok"],
+        "guardPromote": g2["ok"],
+        "remodelToOnsen": rm["ok"],
         "unlockB2F": u2["ok"],
         "unlockB3F": u3["ok"],
         "unlockB4F": u4["ok"],

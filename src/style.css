@@ -252,6 +252,153 @@ body,
 
 #policy-bar button:active,
 #action-bar button:active,
-#ctrl-bar button:active {
+#ctrl-bar button:active,
+#room-panel button:active {
   transform: translateY(1px);
+}
+
+#room-panel {
+  background: rgba(24, 18, 22, 0.94);
+  border: 2px solid #d4a854;
+  border-radius: 6px;
+  padding: 6px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.55);
+}
+
+#room-panel.hidden,
+#rp-remodel-grid.hidden {
+  display: none;
+}
+
+.room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.room-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#rp-title {
+  font-size: 12px;
+  color: #ffe89e;
+  white-space: nowrap;
+}
+
+#rp-stats {
+  font-size: 10px;
+  color: #cbbba0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#rp-close {
+  appearance: none;
+  background: rgba(54, 42, 38, 0.9);
+  color: #e8d8c0;
+  border: 1px solid #8a7058;
+  border-radius: 4px;
+  width: 22px;
+  height: 20px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.room-acts {
+  display: grid;
+  grid-template-columns: 1.15fr 1.15fr 0.75fr;
+  gap: 4px;
+}
+
+.room-acts button {
+  appearance: none;
+  background: rgba(38, 30, 26, 0.92);
+  color: #f4ead6;
+  border: 2px solid #6b5542;
+  border-radius: 5px;
+  padding: 4px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.room-acts button.gold {
+  background: #5c4b22;
+  border-color: #a88a46;
+  color: #e8d8a8;
+}
+
+.room-acts button.gold.ready {
+  background: #8a6418;
+  border-color: #ffe068;
+  color: #fff9d8;
+}
+
+.room-acts button.guard {
+  background: #284b44;
+  border-color: #569688;
+  color: #c6f0e4;
+}
+
+.room-acts button.guard.ready {
+  background: #1d6e5e;
+  border-color: #6effd8;
+  color: #f0fffb;
+}
+
+.room-acts button.active {
+  background: #5b3a78;
+  border-color: #d8a6ff;
+  color: #fff6ff;
+}
+
+.room-acts button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#rp-remodel-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(180, 148, 96, 0.28);
+}
+
+#rp-remodel-grid button {
+  appearance: none;
+  background: rgba(38, 31, 36, 0.92);
+  color: #eadcc4;
+  border: 1px solid #6e5c54;
+  border-radius: 4px;
+  padding: 3px 2px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+#rp-remodel-grid button.ready {
+  border-color: #d8a6ff;
+  color: #fff4ff;
+}
+
+#rp-remodel-grid button.current {
+  background: #4a3a2c;
+  border-color: #ffe068;
+  color: #ffe89e;
+  opacity: 0.72;
+  cursor: default;
 }
