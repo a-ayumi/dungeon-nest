@@ -1,5 +1,7 @@
 # 11 ストアの決まりとベストプラクティス（Apple・Google・2026-12-27 調べ）
 
+> 2026-12-28 決まり（お金・登録・外への送信は基本 NG）: **RevenueCat/purchases-capacitor は NG**。RevenueCat への登録が要る → mastermind は登録なしの `@capgo/native-purchases` に替えた
+
 公式の決まり（守らないと出せない）と、公式が勧めるやり方（良いアプリになる）を分けて書く。日付は 2026-12-27 時点。**出す前に公式ページでもう一度確かめる**（毎年変わる）。iPhone アプリにする手順は `08`、課金と iOS の注意は `10`。
 
 ## Apple（App Store）
@@ -42,11 +44,13 @@
 - レビューは In-App Review API で（回数は Google が抑える）
 
 ## 道具（GitHub・2026-12-27 に確かめた）
+利用者の決まり: お金・登録・外への送信が要る物は基本 NG（hub の CLAUDE.md）。
 | 道具 | 何に | ライセンス・★ |
 |---|---|---|
 | fastlane/fastlane | スクショ・メタデータ・TestFlight / Play への提出をコマンドで（「操作は全部 Claude Code で」と相性がよい） | MIT・★42.7k |
-| RevenueCat/purchases-capacitor | Capacitor のアプリに StoreKit 2 / Play Billing の課金をつなぐ（買う・復元・持っているか） | MIT・★236（RevenueCat のサービスにつなぐ。売上が少ないうちは無料の枠あり） |
-| j3k0/cordova-plugin-purchase | サーバーなしで課金をつなぐ別案（Capacitor でも使える） | ライセンスは出すとき確認・★1.4k |
+| **Cap-go/capacitor-native-purchases**（`@capgo/native-purchases`） | Capacitor のアプリに StoreKit 2 / Play Billing の課金を**直接**つなぐ。登録・サーバーなし（iOS 側のコードに通信が無いことを読んで確かめた）。mastermind で使用中 | MPL-2.0・★51 |
+| ~~RevenueCat/purchases-capacitor~~ | RevenueCat への登録が要るので **NG**（2026-12-28 に mastermind から外した） | MIT |
+| j3k0/cordova-plugin-purchase | サーバーなしで課金をつなぐ別案 | ライセンスを GitHub が判別できない・★1.4k |
 | capacitor-community/admob | 広告（UMP の同意・ATT も扱える）。mastermind で使用中 | MIT・★304 |
 | capacitor-community/in-app-review | `requestReview` / In-App Review を Web から呼ぶ | MIT・★240 |
 | GoogleChromeLabs/bubblewrap・pwa-builder/PWABuilder | PWA → Play 用の Android アプリ | Apache-2.0・★3.2k ／ ★3.9k |
