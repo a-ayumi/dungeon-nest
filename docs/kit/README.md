@@ -51,3 +51,6 @@ PULSAR そのものの説明書ではありません。「進め方・確かめ�
 11. **同じミスを 2 回したら失敗図鑑（`docs/lessons.md`）に 1 行**。同じやり方の再試行は 3 回まで。
 12. **作った会話とは別の会話でレビューする**。ルールの紙は短く保つ（長い説明は `docs/` へ）。
 13. **操作は全部 Claude Code で**（ブラウザ・アプリ・Mac）。マージも自動。人はパスワード・支払い・同意だけ。
+
+## スキル（2026-12-29）
+- `skills/` に、ゲームのリポジトリへ入れるスキルの正本（addyosmani/agent-skills から 8 個・gemini-skills から 1 個）。各ゲームの `.claude/skills/`（Claude Code）と `.agents/skills/`（Antigravity）に配ってある。一覧は `skills/README.md`
