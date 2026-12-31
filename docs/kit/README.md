@@ -54,3 +54,7 @@ PULSAR そのものの説明書ではありません。「進め方・確かめ�
 
 ## スキル（2026-12-29）
 - `skills/` に、ゲームのリポジトリへ入れるスキルの正本（addyosmani/agent-skills から 8 個・gemini-skills から 1 個）。各ゲームの `.claude/skills/`（Claude Code）と `.agents/skills/`（Antigravity）に配ってある。一覧は `skills/README.md`
+
+## 部品の棚（2026-12-31）
+- 当たり判定・光・マップ生成・効果音などは、AI にゼロから書かせる前に既存の部品を探す: `resources/gamedev/20261231_ゲーム作りで再利用する部品20（Webゲーム）.md`（20 個を repo-scout 済み・LYGIA は商用 NG）
+
