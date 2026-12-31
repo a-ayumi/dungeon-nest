@@ -12,6 +12,7 @@
 | security-and-hardening | 同上 | 鍵・外の文字・課金まわり |
 | shipping-and-launch | 同上 | 出す前の確かめ（kit の 11・12 と合わせて） |
 | gemini-api-dev | google-gemini/gemini-skills（Apache-2.0・f4f25e3） | Gemini API を使うコードを書くとき（キーは `.env.local`・コードに書かない） |
+| ui-ux-pro-max | nextlevelbuilder/ui-ux-pro-max-skill（MIT・c5bf3c9・tests は除いた） | 画面・メニュー・HUD・ボタンの見た目と使いやすさ（触る所 44px 以上・コントラスト 4.5:1・安全な余白・動きを減らす設定）。`python3 scripts/search.py "<言葉>" --domain ux` などで手元のデータを引く（外に送らない）。作りは Web のページ寄りなので、ゲームでは**メニュー・設定・結果画面・ストアの紹介ページ**に使う |
 
 - 選んだ理由と、入れなかった物: `resources/ai-tools/20261229_Antigravityの第2の脳（7つのリポジトリ）.md`
 - 各スキルのフォルダに元のライセンス（LICENSE）を入れてある。中身は英語のまま（翻訳すると元と食い違うため）
